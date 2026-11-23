@@ -309,6 +309,8 @@ shape zoom_files/9/1_0.jpg
 
 The Deep Zoom fixture produces one descriptor and 11 JPEG tiles. The right tile at level 9 is 65 × 160 × 3. The extra pixel is the overlap. Normalize source colors to sRGB before saving tiles because the fixed tile saver strips profiles.
 
+The adapter writes a private ZIP through `dzsave_target` and checks its member names against the expected tile layout. It publishes the descriptor as `image.dzi` and the tiles under `image_files/`. With libvips 8.14.1, returning a write error when the ZIP exceeds its byte limit can stall the native writer. The adapter discards further writes after the limit. When the writer returns, the adapter reports `invalid_input` and deletes the staged output. The worker deadline also applies to this operation.
+
 ### Optional delegates and unsupported operations
 
 `vips -l` lists 374 lines in this image. It includes `pdfload`, `svgload`, `heifload`, `magickload`, `jxlload` and `openslideload`. Use this inventory to select probes. A registered operation does not establish support for every subtype.

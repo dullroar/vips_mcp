@@ -2,6 +2,7 @@
 
 import json
 import sys
+import zipfile
 from fractions import Fraction
 from pathlib import Path
 
@@ -19,6 +20,9 @@ LOADERS = {
     "gif": "gifload",
 }
 PAGE_CODECS = {"webp", "tiff", "gif"}
+PYRAMID_TILE = 256
+PYRAMID_OVERLAP = 1
+MAX_PYRAMID_TILES = 1024
 
 
 def metadata(image, field, default):
@@ -203,8 +207,136 @@ def pad_image(image, request):
     return image.embed(left, top, width, height, extend="background", background=samples)
 
 
+def flatten(image, background):
+    if not image.hasalpha():
+        return image
+    image, samples = opaque_background(image, background)
+    return image.flatten(background=samples)
+
+
+def check_layout(image, *, preserve_invalid_profile=False):
+    if not layout_supported(image):
+        raise ToolError("unsupported_capability", "This image layout is not supported for transforms.")
+    if not preserve_invalid_profile:
+        check_profile(image)
+
+
+def contact_sheet(scratch, assets, request):
+    images = []
+    pixels = 0
+    for stem, codec in assets.items():
+        image, _, _ = select_page(scratch / f"{stem}.{codec}", codec, 0)
+        check_layout(image)
+        pixels += image.width * image.height
+        if pixels > MAX_PIXELS:
+            raise ToolError("invalid_input", "The sheet exceeds its combined decoded pixel limit.")
+        images.append(image)
+    width, height = request["tile_width"], request["tile_height"]
+    background = request["background"]
+    tiles = []
+    for image in images:
+        tile = color_profile(image.autorot(), "use_srgb")
+        tile = pad_image(tile, {
+            "width": width, "height": height, "background": background, "allow_upscale": False,
+        })
+        tiles.append(flatten(tile, background))
+    _, samples = opaque_background(tiles[0], background)
+    return pyvips.Image.arrayjoin(
+        tiles, across=request["columns"], shim=request["spacing"], background=samples,
+    ), pixels
+
+
+def check_overlay(base, overlay):
+    check_layout(overlay)
+    if not overlay.hasalpha():
+        raise ToolError("invalid_input", "The overlay PNG must have an alpha channel.")
+    check_dimensions(overlay.width, overlay.height, 2048)
+    if base.width * base.height + overlay.width * overlay.height > MAX_PIXELS:
+        raise ToolError("invalid_input", "The composition exceeds its combined decoded pixel limit.")
+
+
+def compose_overlay(base, overlay, request):
+    overlay = overlay.autorot()
+    dx, dy = base.width - overlay.width, base.height - overlay.height
+    inset = request["inset"]
+    anchor = request["anchor"]
+    if anchor == "centre":
+        x, y = dx // 2, dy // 2
+    else:
+        x = inset if anchor.endswith("w") else dx - inset
+        y = inset if anchor.startswith("n") else dy - inset
+    if not (0 <= x <= dx and 0 <= y <= dy):
+        raise ToolError("invalid_input", "The overlay does not fit at the requested anchor.")
+    mark = color_profile(overlay, "use_srgb")
+    alpha = mark[3].linear(request["opacity_percent"] / 100, 0, uchar=True)
+    mark = mark.extract_band(0, n=3).bandjoin(alpha)
+    return color_profile(base, "use_srgb").composite2(mark, "over", x=x, y=y, compositing_space="srgb")
+
+
+def trim_border(image, request):
+    if image.hasalpha():
+        raise ToolError("invalid_input", "Border trimming requires an opaque input.")
+    image, samples = opaque_background(image, request["background"])
+    if min(image.width, image.height) < 3:
+        # find_trim applies a 3-by-3 median. Extend thin images by copying
+        # edge samples so native trim can still operate on the same pixels.
+        padded = image.embed(0, 0, max(3, image.width), max(3, image.height), extend="copy")
+    else:
+        padded = image
+    left, top, width, height = padded.find_trim(threshold=request["threshold"], background=samples)
+    width, height = min(width, image.width - left), min(height, image.height - top)
+    if width < request["min_width"] or height < request["min_height"]:
+        raise ToolError("invalid_input", "The trimmed image is empty or smaller than the requested minimum.")
+    rectangle = {"left": left, "top": top, "width": width, "height": height}
+    return image.extract_area(left, top, width, height), {"rectangle": rectangle}
+
+
+def filter_samples(operation, image, request):
+    alpha = image.hasalpha()
+    samples = image.extract_band(0, n=image.bands - 1) if alpha else image
+    if operation == "adjust_tone":
+        result = samples.gamma(exponent=1.25).linear(1.05, 4, uchar=True)
+    elif operation == "sharpen_image":
+        result = samples.sharpen(sigma=0.8)
+    elif request["preset"] == "median3":
+        result = samples.rank(3, 3, 4)
+    else:
+        result = samples.gaussblur(0.8)
+    if alpha:
+        result = result.bandjoin(image[image.bands - 1])
+    return result
+
+
+def channel_image(image, channel):
+    if channel == "alpha" and image.hasalpha():
+        selected = image[image.bands - 1]
+    elif channel == "luma":
+        if image.interpretation == "srgb":
+            image = color_profile(image, "use_srgb").colourspace("b-w")
+        selected = image[0]
+    elif channel in {"red", "green", "blue"} and image.interpretation == "srgb":
+        selected = image[("red", "green", "blue").index(channel)]
+    else:
+        raise ToolError("invalid_input", "The requested channel is missing.")
+    selected = selected.copy(interpretation="b-w")
+    selected.remove("icc-profile-data")
+    return selected
+
+
+def histogram(image, request):
+    channel, bins = request["channel"], request["bins"]
+    native = channel_image(image, channel).hist_find()
+    counts = [int(value) for value in native.tolist()[0]]
+    counts.extend([0] * (256 - len(counts)))
+    step = 256 // bins
+    return {
+        "channel": channel, "bins": bins, "sample_count": image.width * image.height,
+        "counts": [sum(counts[start:start + step]) for start in range(0, 256, step)],
+        "clipped_low": counts[0], "clipped_high": counts[255],
+    }
+
+
 def transform(operation, image, source, codec, request):
-    image = image.autorot()
     if operation == "resize_image":
         return resize(image, request)
     if operation == "thumbnail":
@@ -232,39 +364,192 @@ def prepare_output(image, codec, request):
         background = request["background"]
         if background is None:
             raise ToolError("invalid_input", "JPEG output with alpha requires a background.")
-        image, samples = opaque_background(image, background)
-        image = image.flatten(background=samples)
+        image = flatten(image, background)
     check_dimensions(image.width, image.height, MAX_OUTPUT_AXIS)
     return image
 
 
-def save(image, scratch, codec, request, limit):
-    output = scratch / "output"
-    total = 0
+def write_target(output, limit, encode, *, seekable=False, drain_on_limit=False):
     exceeded = False
-    with output.open("xb") as stream:
+    with output.open("x+b") as stream:
         def write(chunk):
-            nonlocal total, exceeded
-            total += len(chunk)
-            if total > limit:
+            nonlocal exceeded
+            if exceeded or stream.tell() + len(chunk) > limit:
+                exceeded = True
+                # The 8.14 Deep Zoom ZIP writer can retry a failed write
+                # indefinitely. Drain that writer without growing the file.
+                return len(chunk) if drain_on_limit else -1
+            return stream.write(chunk)
+
+        def seek(offset, whence):
+            nonlocal exceeded
+            position = stream.seek(offset, whence)
+            if position > limit:
                 exceeded = True
                 return -1
-            return stream.write(chunk)
+            return position
 
         target = pyvips.TargetCustom()
         target.on_write(write)
+        if seekable:
+            target.on_seek(seek)
+            target.on_read(stream.read)
         try:
-            if codec == "png":
-                image.pngsave_target(target, compression=6, bitdepth=8)
-            elif codec == "jpeg":
-                image.jpegsave_target(target, Q=85, subsample_mode="on")
-            else:
-                image.webpsave_target(target, Q=82, lossless=request["webp_mode"] == "lossless")
+            encode(target)
         finally:
             if exceeded:
                 raise ToolError("invalid_input", "The output exceeded its byte limit.")
+
+
+def save(image, output, codec, request, limit):
+    def encode(target):
+        if codec == "png":
+            image.pngsave_target(target, compression=6, bitdepth=8)
+        elif codec == "jpeg":
+            image.jpegsave_target(target, Q=85, subsample_mode="on")
+        elif codec == "tiff":
+            image.tiffsave_target(
+                target, tile=True, tile_width=request["tile_size"], tile_height=request["tile_size"],
+                compression="deflate", pyramid=request["pyramid"], subifd=request["pyramid"],
+            )
+        else:
+            image.webpsave_target(target, Q=82, lossless=request["webp_mode"] == "lossless")
+
+    write_target(output, limit, encode, seekable=codec == "tiff")
     # Check the encoded header through the same fixed loader.
-    return image_info(load(output, codec), codec)
+    encoded = load(output, codec)
+    info = image_info(encoded, codec)
+    if codec == "tiff":
+        info.update(
+            tile_width=request["tile_size"], tile_height=request["tile_size"],
+            compression="deflate", levels=1 + metadata(encoded, "n-subifds", 0),
+        )
+    return info
+
+
+def split_channels(image, scratch, request, byte_limit, file_byte_limit):
+    channels = [(name, channel_image(image, name)) for name in request["channels"]]
+    check_dimensions(image.width, image.height, MAX_OUTPUT_AXIS)
+    output = scratch / "output"
+    output.mkdir()
+    files = []
+    for name, selected in channels:
+        filename = f"{name}.png"
+        path = output / filename
+        info = save(selected, path, "png", request, min(byte_limit, file_byte_limit))
+        byte_limit -= path.stat().st_size
+        files.append({"channel": name, "output_file": filename, **info})
+    return {"channels": files}
+
+
+def pyramid_layout(width, height):
+    sizes = [(width, height)]
+    while max(width, height) > 1:
+        width, height = (width + 1) // 2, (height + 1) // 2
+        sizes.append((width, height))
+    layout = [
+        ((width + PYRAMID_TILE - 1) // PYRAMID_TILE, (height + PYRAMID_TILE - 1) // PYRAMID_TILE)
+        for width, height in reversed(sizes)
+    ]
+    if sum(columns * rows for columns, rows in layout) > MAX_PYRAMID_TILES:
+        raise ToolError("invalid_input", "The pyramid exceeds the 1024-tile limit.")
+    return layout
+
+
+def make_pyramid(image, scratch, request, byte_limit, file_byte_limit):
+    layout = pyramid_layout(image.width, image.height)
+    background = request["background"]
+    if image.hasalpha() and background is None:
+        raise ToolError("invalid_input", "Pyramid output with alpha requires a background.")
+    image = flatten(color_profile(image, "use_srgb"), background)
+
+    descriptor = "image.dzi"
+    names = {"untitled.dzi": descriptor}
+    levels = []
+    for level, (columns, rows) in enumerate(layout):
+        levels.append({"level": level, "tile_count": columns * rows})
+        for y in range(rows):
+            for x in range(columns):
+                tile = f"{level}/{x}_{y}.jpg"
+                names[f"untitled_files/{tile}"] = f"image_files/{tile}"
+
+    # Use a bounded native ZIP target before staging the descriptor and tiles.
+    # This caps bytes during native writes, including on filesystems without quotas.
+    archive = scratch / "pyramid.zip"
+    write_target(
+        archive, min(byte_limit, file_byte_limit),
+        lambda target: image.dzsave_target(
+            target, layout="dz", container="zip", compression=0,
+            tile_size=PYRAMID_TILE, overlap=PYRAMID_OVERLAP, depth="onepixel",
+            suffix=".jpg[Q=85,strip]",
+        ),
+        drain_on_limit=True,
+    )
+    output = scratch / "output"
+    output.mkdir()
+    with zipfile.ZipFile(archive) as tiles:
+        # libvips 8.14 adds an outer archive directory.
+        prefix = "untitled/" if "untitled/untitled.dzi" in tiles.namelist() else ""
+        members = {
+            item.filename: item for item in tiles.infolist()
+            if item.filename != prefix + "untitled_files/vips-properties.xml"
+        }
+        if members.keys() != {prefix + name for name in names}:
+            raise ToolError("native_failure", "libvips produced an unexpected pyramid layout.")
+        for name, relative in names.items():
+            member = members[prefix + name]
+            if not 0 < member.file_size <= min(file_byte_limit, byte_limit):
+                raise ToolError("invalid_input", "The output exceeded its byte limit.")
+            byte_limit -= member.file_size
+            path = output / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with tiles.open(member) as source, path.open("xb") as target:
+                while chunk := source.read(64 * 1024):
+                    target.write(chunk)
+    archive.unlink()
+    return {
+        "descriptor": descriptor, "width": image.width, "height": image.height,
+        "tile_size": PYRAMID_TILE, "overlap": PYRAMID_OVERLAP, "tile_count": len(names) - 1,
+        "levels": levels,
+    }
+
+
+def select_page(source, codec, page):
+    first = load(source, codec)
+    pages = metadata(first, "n-pages", 1)
+    if not 1 <= pages <= 32 or page >= pages:
+        raise ToolError("invalid_input", "The source page count or selected page is out of range.")
+    image = load(source, codec, page) if page else first
+    check_dimensions(image.width, image.height, MAX_AXIS)
+    orientation = metadata(image, "orientation", 1)
+    if orientation not in range(1, 9):
+        raise ToolError("invalid_input", "The stored orientation is invalid.")
+    return image, orientation, pages
+
+
+def export(operation, image, source, codec, scratch, payload, pages):
+    request = payload["request"]
+    extra = {}
+    if operation == "flatten_alpha":
+        image = flatten(image, request["background"])
+    elif operation == "trim_border":
+        image, extra = trim_border(image, request)
+    elif operation in {"adjust_tone", "sharpen_image", "denoise_image"}:
+        image = filter_samples(operation, image, request)
+    elif operation == "extract_page":
+        extra = {"page_index": request["page_index"], "page_count": pages}
+    elif operation == "make_mask":
+        luma = color_profile(image, "use_srgb").colourspace("b-w")[0]
+        image = luma >= request["threshold"]
+        image.remove("icc-profile-data")
+    else:
+        image = transform(operation, image, source, codec, request)
+    output_codec = "tiff" if operation == "make_tiled_tiff" else request.get("output_format", "png")
+    image = prepare_output(image, output_codec, request)
+    info = image_info(image, output_codec) if payload["dry_run"] else save(
+        image, scratch / "output", output_codec, request, payload["byte_limit"],
+    )
+    return {**info, **extra}
 
 
 def execute(scratch, payload):
@@ -274,37 +559,40 @@ def execute(scratch, payload):
     request = payload["request"]
     pixels = 0
     try:
-        first = load(source, codec)
-        pages = metadata(first, "n-pages", 1)
+        if operation == "create_contact_sheet":
+            image, pixels = contact_sheet(scratch, payload["assets"], request)
+            check_dimensions(image.width, image.height, MAX_OUTPUT_AXIS)
+            info = save(image, scratch / "output", "png", request, payload["byte_limit"])
+            return {"status": "ok", **info, "input_pixels": pixels}
         page = request["page_index"]
-        if not 1 <= pages <= 32 or page >= pages:
-            raise ToolError("invalid_input", "The source page count or selected page is out of range.")
-        image = load(source, codec, page) if page else first
-        check_dimensions(image.width, image.height, MAX_AXIS)
+        image, orientation, pages = select_page(source, codec, page)
         selected_pixels = image.width * image.height
+        if operation == "compose_overlay":
+            overlay, _, _ = select_page(scratch / "overlay.png", "png", 0)
+            check_overlay(image, overlay)
+            selected_pixels += overlay.width * overlay.height
         if selected_pixels > payload["pixel_limit"]:
             raise ToolError("invalid_input", "The batch exceeds its decoded pixel limit.")
         pixels = selected_pixels
-        orientation = metadata(image, "orientation", 1)
-        if orientation not in range(1, 9):
-            raise ToolError("invalid_input", "The stored orientation is invalid.")
         if operation == "get_info":
             info = source_info(image, codec, orientation, page, pages)
         else:
-            if not layout_supported(image):
-                raise ToolError("unsupported_capability", "This image layout is not supported for transforms.")
-            if operation != "strip_icc":
-                check_profile(image)
-            result = transform(operation, image, source, codec, request)
-            output_codec = request.get("output_format", "png")
-            result = prepare_output(result, output_codec, request)
-            info = image_info(result, output_codec) if payload["dry_run"] else save(
-                result, scratch, output_codec, request, payload["byte_limit"]
-            )
+            check_layout(image, preserve_invalid_profile=operation == "strip_icc")
+            image = image.autorot()
+            if operation == "compose_overlay":
+                image = compose_overlay(image, overlay, request)
+            if operation == "image_histogram":
+                info = histogram(image, request)
+            elif operation == "split_channels":
+                info = split_channels(image, scratch, request, payload["byte_limit"], payload["file_byte_limit"])
+            elif operation == "make_image_pyramid":
+                info = make_pyramid(image, scratch, request, payload["byte_limit"], payload["file_byte_limit"])
+            else:
+                info = export(operation, image, source, codec, scratch, payload, pages)
         return {"status": "ok", **info, "input_pixels": pixels}
     except ToolError as exc:
         return {**exc.response(), "input_pixels": pixels}
-    except (OSError, pyvips.Error):
+    except (OSError, pyvips.Error, zipfile.BadZipFile):
         return {
             **ToolError("native_failure", "libvips could not process this image.").response(),
             "input_pixels": pixels,
