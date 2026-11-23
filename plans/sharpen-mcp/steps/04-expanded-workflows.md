@@ -14,7 +14,9 @@ touches:
 lane: none
 requirements: [R4]
 gate: bash scripts/test_docker.sh && python3 scripts/check_context.py && git diff --check
-evidence: "2026-11-23 UTC. The unchanged Docker gate passed 18 tests. Context and whitespace checks passed."
+evidence: gate passed 2026-11-23 (driver-verified)
+claimed_by: codex cli-default
+claimed_at: "2026-11-23T13:35:03Z"
 ---
 
 # Deliver the expanded workflows
