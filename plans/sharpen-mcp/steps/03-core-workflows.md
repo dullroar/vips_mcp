@@ -13,7 +13,9 @@ touches:
 lane: none
 requirements: [R3]
 gate: bash scripts/test_docker.sh && python3 scripts/check_context.py && git diff --check
-evidence: "2026-11-23 UTC. Docker gate passed 13 tests. Context and whitespace checks passed."
+evidence: gate passed 2026-11-23 (driver-verified)
+claimed_by: codex cli-default
+claimed_at: "2026-11-23T03:41:53Z"
 ---
 
 # Deliver the core workflows
