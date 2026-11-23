@@ -11,7 +11,9 @@ touches:
 lane: none
 requirements: [R5]
 gate: test -s docs/tool-reference.md && bash scripts/test_docker.sh && python3 scripts/check_context.py && git diff --check
-evidence: Integrated Docker gate passed on 2026-11-23 UTC with 18 tests
+evidence: gate passed 2026-11-23 (driver-verified)
+claimed_by: codex cli-default
+claimed_at: "2026-11-23T13:42:22Z"
 ---
 
 # Write the user guide and run the full gate
