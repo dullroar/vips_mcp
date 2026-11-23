@@ -4,12 +4,15 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+MAX_PIXELS = 40_000_000
 PathValue = Annotated[str, Field(min_length=1, max_length=512)]
 Axis = Annotated[int, Field(ge=1, le=8192)]
 PageIndex = Annotated[int, Field(ge=0, le=31)]
 Channel = Annotated[int, Field(ge=0, le=255)]
 Background = Literal["black", "white"] | Annotated[list[Channel], Field(min_length=3, max_length=3)]
 Profile = Literal["preserve", "use_srgb"]
+ScalePercent = Annotated[int, Field(ge=1, le=400)]
+Offset = Annotated[int, Field(ge=0, le=16_383)]
 
 
 class ToolError(Exception):
@@ -40,16 +43,24 @@ class Fit(StrictModel):
     allow_upscale: bool = False
 
 
-class Resize(ImageOutput):
-    """Resize by a percentage or fit inside a box."""
-
-    scale_percent: Annotated[int, Field(ge=1, le=400)] | None = None
+class ResizeOptions(StrictModel):
+    scale_percent: ScalePercent | None = None
     fit: Fit | None = None
 
     @model_validator(mode="after")
     def check_size(self):
-        if (self.scale_percent is None) == (self.fit is None):
-            raise ValueError("Choose exactly one of scale_percent and fit.")
+        if self.scale_percent is not None and self.fit is not None:
+            raise ValueError("Choose scale_percent or fit.")
+        return self
+
+
+class Resize(ImageOutput, ResizeOptions):
+    """Resize each dimension to a percentage of the original or fit inside a box."""
+
+    @model_validator(mode="after")
+    def require_size(self):
+        if self.scale_percent is None and self.fit is None:
+            raise ValueError("Supply scale_percent or fit.")
         return self
 
 
@@ -66,14 +77,12 @@ class Thumbnail(ImageOutput):
     def check_crop(self):
         if self.crop is not None and self.mode != "fill":
             raise ValueError("Choose a crop only for fill.")
-        if self.mode == "fill" and self.width * (self.height or self.width) > 40_000_000:
+        if self.mode == "fill" and self.width * (self.height or self.width) > MAX_PIXELS:
             raise ValueError("The fill box exceeds the pixel limit.")
         return self
 
 
-class Convert(ImageOutput):
-    """Export a JPEG, PNG, or WebP image."""
-
+class ConvertOptions(StrictModel):
     output_format: Literal["jpeg", "png", "webp"]
     webp_mode: Literal["lossy", "lossless"] | None = None
     profile: Profile = "preserve"
@@ -86,6 +95,10 @@ class Convert(ImageOutput):
         if self.background is not None and self.output_format != "jpeg":
             raise ValueError("Choose a background only for JPEG.")
         return self
+
+
+class Convert(ImageOutput, ConvertOptions):
+    """Export a JPEG, PNG, or WebP image."""
 
 
 class Rotate(ImageOutput):
@@ -105,6 +118,46 @@ class Flip(ImageOutput):
     """Mirror an oriented image horizontally or vertically."""
 
     direction: Literal["horizontal", "vertical"]
+
+
+class Crop(ImageOutput):
+    """Extract a rectangle in oriented source coordinates."""
+
+    left: Offset
+    top: Offset
+    width: Axis
+    height: Axis
+
+    @model_validator(mode="after")
+    def check_area(self):
+        if self.width * self.height > MAX_PIXELS:
+            raise ValueError("The crop exceeds the pixel limit.")
+        return self
+
+
+class Pad(ImageOutput, Fit):
+    """Fit and center an image on a canvas."""
+
+    background: Background | Literal["transparent"] = "white"
+
+    @model_validator(mode="after")
+    def check_area(self):
+        if self.width * self.height > MAX_PIXELS:
+            raise ValueError("The canvas exceeds the pixel limit.")
+        return self
+
+
+class BatchRecipe(ResizeOptions, ConvertOptions):
+    pass
+
+
+class PrepareBatch(StrictModel):
+    """Preview or apply one resize and conversion recipe to a directory."""
+
+    input_directory: PathValue
+    output_directory: PathValue
+    dry_run: bool = False
+    recipe: BatchRecipe
 
 
 class StripProfile(ImageOutput):
@@ -128,6 +181,9 @@ TOOLS = {
     "thumbnail": Thumbnail,
     "rotate_image": Rotate,
     "flip_image": Flip,
+    "crop_image": Crop,
+    "pad_image": Pad,
+    "prepare_image_batch": PrepareBatch,
     "convert_color_profile": ColorProfile,
     "strip_icc": StripProfile,
 }
