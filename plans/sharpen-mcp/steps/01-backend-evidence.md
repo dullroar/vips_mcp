@@ -1,6 +1,6 @@
 ---
 id: 01-backend-evidence
-status: pending
+status: done
 depends_on: []
 touches:
   - docs/backend-notes.md
@@ -9,7 +9,9 @@ touches:
 lane: none
 requirements: [R1]
 gate: test -s docs/backend-notes.md && python3 scripts/check_context.py && git diff --check
-evidence: ""
+evidence: gate passed 2026-11-23 (driver-verified)
+claimed_by: codex cli-default
+claimed_at: "2026-11-23T03:27:00Z"
 ---
 
 # Verify the backend capabilities
@@ -26,4 +28,8 @@ Write the results to `docs/backend-notes.md` and link it from `docs/README.md`. 
 
 ## Resume notes
 
-Pending.
+The [backend notes](../../../docs/backend-notes.md) record the native commands,
+decoded results, unsupported cases and bounded defaults for all 24 proposed
+tools. The probes cover JPEG shrink-on-load, fit and crop, orientation, ICC,
+alpha, selected pages, TIFF tiles and SubIFDs, Deep Zoom and optional delegates.
+Use these notes as the contract for the tool boundary in step 02.
