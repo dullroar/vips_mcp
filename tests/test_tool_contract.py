@@ -22,6 +22,20 @@ SCHEMAS = {
     "prepare_image_batch": {"input_directory", "output_directory", "dry_run", "recipe"},
     "convert_color_profile": {"profile"},
     "strip_icc": set(),
+    "create_contact_sheet": {"input_paths", "output_file", "columns", "tile_width", "tile_height",
+                             "spacing", "background"},
+    "compose_overlay": {"overlay_path", "anchor", "inset", "opacity_percent"},
+    "flatten_alpha": {"background"},
+    "trim_border": {"background", "threshold", "min_width", "min_height"},
+    "adjust_tone": {"preset"},
+    "sharpen_image": {"preset"},
+    "denoise_image": {"preset"},
+    "image_histogram": {"input_path", "page_index", "channel", "bins"},
+    "extract_page": set(),
+    "make_image_pyramid": {"input_path", "page_index", "output_directory", "background"},
+    "split_channels": {"input_path", "page_index", "output_directory", "channels"},
+    "make_mask": {"threshold"},
+    "make_tiled_tiff": {"tile_size", "compression", "pyramid"},
 }
 
 
@@ -33,7 +47,8 @@ class ContractTest(unittest.IsolatedAsyncioTestCase):
             for name, fields in SCHEMAS.items():
                 with self.subTest(name=name):
                     common = {"input_path", "output_file", "page_index"}
-                    if name in {"get_info", "prepare_image_batch"}:
+                    if name in {"get_info", "prepare_image_batch", "create_contact_sheet",
+                                "image_histogram", "make_image_pyramid", "split_channels"}:
                         common = set()
                     self.assertEqual(set(tools[name]["properties"]), common | fields)
                     self.assertIs(tools[name]["additionalProperties"], False)
@@ -45,6 +60,7 @@ class ContractTest(unittest.IsolatedAsyncioTestCase):
             recipe = tools["prepare_image_batch"]["$defs"]["BatchRecipe"]
             self.assertIs(recipe["additionalProperties"], False)
             self.assertEqual(recipe["required"], ["output_format"])
+            self.assertIn("page_index", tools["extract_page"]["required"])
             for name, args, code in (
                 ("vips_passthrough", {}, "unsupported_capability"),
                 ("flip_image", {**INPUT, "direction": "diagonal"}, "invalid_input"),
@@ -76,6 +92,25 @@ class ContractTest(unittest.IsolatedAsyncioTestCase):
                 "input_directory": "in", "output_directory": "out",
                 "recipe": {"output_format": "png", "extra_args": []},
             }),
+            ("create_contact_sheet", {"input_paths": ["source.png"] * 33, "output_file": "sheet.png"}),
+            ("create_contact_sheet", {"input_paths": ["source.png"] * 16, "output_file": "sheet.png",
+                                      "columns": 1, "tile_height": 1024}),
+            ("compose_overlay", {**INPUT, "overlay_path": "mark.png", "opacity_percent": 101}),
+            ("compose_overlay", {**INPUT, "overlay_path": "mark.png", "anchor": "centre", "inset": 1}),
+            ("flatten_alpha", {**INPUT, "background": "transparent"}),
+            ("trim_border", {**INPUT, "threshold": 65}),
+            ("adjust_tone", {**INPUT, "gamma": 1.1}),
+            ("sharpen_image", {**INPUT, "preset": "strong"}),
+            ("denoise_image", {**INPUT, "preset": "kernel"}),
+            ("image_histogram", {"input_path": "source.png", "bins": 16.0}),
+            ("extract_page", INPUT),
+            ("extract_page", {**INPUT, "page_index": 32}),
+            ("make_image_pyramid", {"input_path": "source.png", "output_directory": "deep",
+                                    "tile_size": 128}),
+            ("split_channels", {"input_path": "source.png", "output_directory": "channels",
+                                "channels": ["red", "red"]}),
+            ("make_mask", {**INPUT, "threshold": -1}),
+            ("make_tiled_tiff", {**INPUT, "tile_size": 127}),
         )
         with patch("server.run_job") as job:
             for name, args in cases:

@@ -9,6 +9,7 @@ PathValue = Annotated[str, Field(min_length=1, max_length=512)]
 Axis = Annotated[int, Field(ge=1, le=8192)]
 PageIndex = Annotated[int, Field(ge=0, le=31)]
 Channel = Annotated[int, Field(ge=0, le=255)]
+ChannelName = Literal["luma", "red", "green", "blue", "alpha"]
 Background = Literal["black", "white"] | Annotated[list[Channel], Field(min_length=3, max_length=3)]
 Profile = Literal["preserve", "use_srgb"]
 ScalePercent = Annotated[int, Field(ge=1, le=400)]
@@ -174,6 +175,144 @@ class Info(ImageInput):
     """Inspect the selected image page without exporting an image."""
 
 
+class ContactSheet(StrictModel):
+    """Fit first pages into a grid ordered by input path."""
+
+    input_paths: Annotated[list[PathValue], Field(min_length=1, max_length=32)]
+    output_file: PathValue
+    columns: Annotated[int, Field(ge=1, le=8)] = 4
+    tile_width: Annotated[int, Field(ge=16, le=1024)] = 256
+    tile_height: Annotated[int, Field(ge=16, le=1024)] = 256
+    spacing: Annotated[int, Field(ge=0, le=32)] = 4
+    background: Background = "white"
+
+    def dimensions(self):
+        rows = (len(self.input_paths) + self.columns - 1) // self.columns
+        return (
+            self.columns * self.tile_width + (self.columns - 1) * self.spacing,
+            rows * self.tile_height + (rows - 1) * self.spacing,
+        )
+
+    @model_validator(mode="after")
+    def check_grid(self):
+        width, height = self.dimensions()
+        if max(width, height) > 8192 or width * height > MAX_PIXELS:
+            raise ValueError("The sheet exceeds the output dimensions.")
+        return self
+
+
+class Overlay(ImageOutput):
+    """Place a transparent PNG over the selected image at a fixed anchor."""
+
+    overlay_path: PathValue
+    anchor: Literal["nw", "ne", "centre", "sw", "se"] = "se"
+    inset: Annotated[int, Field(ge=0, le=256)] = 0
+    opacity_percent: Annotated[int, Field(ge=0, le=100)] = 100
+
+    @model_validator(mode="after")
+    def check_inset(self):
+        if self.anchor == "centre" and self.inset:
+            raise ValueError("The centre anchor requires zero inset.")
+        return self
+
+
+class Flatten(ImageOutput):
+    """Remove alpha by compositing on an opaque background."""
+
+    background: Background
+
+
+class Trim(ImageOutput):
+    """Remove a uniform border and report the crop rectangle."""
+
+    background: Background = "white"
+    threshold: Annotated[int, Field(ge=0, le=64)] = 10
+    min_width: Axis = 1
+    min_height: Axis = 1
+
+
+class Tone(ImageOutput):
+    """Lighten a scan with a fixed gamma and linear correction."""
+
+    preset: Literal["scan_lighten"] = "scan_lighten"
+
+
+class Sharpen(ImageOutput):
+    """Apply mild sharpening while keeping alpha samples."""
+
+    preset: Literal["mild"] = "mild"
+
+
+class Denoise(ImageOutput):
+    """Reduce speckles with a 3 by 3 median or mild Gaussian blur."""
+
+    preset: Literal["median3", "blur_mild"] = "median3"
+
+
+class Histogram(ImageInput):
+    """Count samples and endpoint clipping for one channel."""
+
+    channel: ChannelName = "luma"
+    bins: Literal[16, 32, 64, 256] = 16
+
+    @field_validator("bins", mode="before")
+    @classmethod
+    def integer_bins(cls, value):
+        if type(value) is not int:
+            raise ValueError("Use an integer bin count.")
+        return value
+
+
+class ExtractPage(ImageOutput):
+    """Export a selected TIFF page, GIF frame, or WebP frame as PNG."""
+
+    page_index: PageIndex = Field(...)
+
+
+class DirectoryOutput(ImageInput):
+    output_directory: PathValue
+
+
+class Pyramid(DirectoryOutput):
+    """Create a Deep Zoom descriptor and JPEG tiles."""
+
+    background: Background | None = None
+
+
+class SplitChannels(DirectoryOutput):
+    """Export a set of named channels as single-band PNG images."""
+
+    channels: Annotated[list[ChannelName], Field(min_length=1, max_length=4)]
+
+    @field_validator("channels")
+    @classmethod
+    def unique_channels(cls, channels):
+        if len(channels) != len(set(channels)):
+            raise ValueError("Use each channel at most once.")
+        return channels
+
+
+class Mask(ImageOutput):
+    """Make a binary mask from sRGB luminance and an inclusive threshold."""
+
+    threshold: Channel
+
+
+class TiledTiff(ImageOutput):
+    """Write a Deflate tiled TIFF with optional SubIFD levels."""
+
+    tile_size: Literal[128, 256] = 128
+    compression: Literal["deflate"] = "deflate"
+    pyramid: bool = False
+
+    @field_validator("tile_size", mode="before")
+    @classmethod
+    def integer_tile_size(cls, value):
+        if type(value) is not int:
+            raise ValueError("Use an integer tile size.")
+        return value
+
+
 TOOLS = {
     "get_info": Info,
     "convert_image": Convert,
@@ -186,6 +325,19 @@ TOOLS = {
     "prepare_image_batch": PrepareBatch,
     "convert_color_profile": ColorProfile,
     "strip_icc": StripProfile,
+    "create_contact_sheet": ContactSheet,
+    "compose_overlay": Overlay,
+    "flatten_alpha": Flatten,
+    "trim_border": Trim,
+    "adjust_tone": Tone,
+    "sharpen_image": Sharpen,
+    "denoise_image": Denoise,
+    "image_histogram": Histogram,
+    "extract_page": ExtractPage,
+    "make_image_pyramid": Pyramid,
+    "split_channels": SplitChannels,
+    "make_mask": Mask,
+    "make_tiled_tiff": TiledTiff,
 }
 
 MIME_TYPES = {
@@ -196,4 +348,7 @@ MIME_TYPES = {
     "gif": "image/gif",
 }
 
-EXTENSIONS = {"jpeg": (".jpg", ".jpeg"), "png": (".png",), "webp": (".webp",)}
+EXTENSIONS = {
+    "jpeg": (".jpg", ".jpeg"), "png": (".png",), "webp": (".webp",),
+    "tiff": (".tif", ".tiff"),
+}
