@@ -9,7 +9,9 @@ touches:
 lane: none
 requirements: [R1]
 gate: test -s docs/backend-notes.md && python3 scripts/check_context.py && git diff --check
-evidence: "The unchanged gate passed. Native probes passed in the amd64 Docker image with libvips 8.14.1 and network disabled."
+evidence: gate passed 2026-11-23 (driver-verified)
+claimed_by: codex cli-default
+claimed_at: "2026-11-23T03:27:00Z"
 ---
 
 # Verify the backend capabilities
