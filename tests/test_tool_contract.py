@@ -17,6 +17,9 @@ SCHEMAS = {
     "thumbnail": {"width", "height", "mode", "crop", "allow_upscale"},
     "rotate_image": {"rotation"},
     "flip_image": {"direction"},
+    "crop_image": {"left", "top", "width", "height"},
+    "pad_image": {"width", "height", "background", "allow_upscale"},
+    "prepare_image_batch": {"input_directory", "output_directory", "dry_run", "recipe"},
     "convert_color_profile": {"profile"},
     "strip_icc": set(),
 }
@@ -29,7 +32,9 @@ class ContractTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(set(tools), set(SCHEMAS))
             for name, fields in SCHEMAS.items():
                 with self.subTest(name=name):
-                    common = {"input_path", "output_file", "page_index"} if name != "get_info" else set()
+                    common = {"input_path", "output_file", "page_index"}
+                    if name in {"get_info", "prepare_image_batch"}:
+                        common = set()
                     self.assertEqual(set(tools[name]["properties"]), common | fields)
                     self.assertIs(tools[name]["additionalProperties"], False)
             self.assertEqual(
@@ -37,6 +42,9 @@ class ContractTest(unittest.IsolatedAsyncioTestCase):
                 ["jpeg", "png", "webp"],
             )
             self.assertIs(tools["resize_image"]["$defs"]["Fit"]["additionalProperties"], False)
+            recipe = tools["prepare_image_batch"]["$defs"]["BatchRecipe"]
+            self.assertIs(recipe["additionalProperties"], False)
+            self.assertEqual(recipe["required"], ["output_format"])
             for name, args, code in (
                 ("vips_passthrough", {}, "unsupported_capability"),
                 ("flip_image", {**INPUT, "direction": "diagonal"}, "invalid_input"),
@@ -62,6 +70,12 @@ class ContractTest(unittest.IsolatedAsyncioTestCase):
             ("convert_image", {**INPUT, "output_format": "pdf"}),
             ("convert_image", {**INPUT, "output_format": "png", "webp_mode": "lossless"}),
             ("convert_image", {**INPUT, "output_format": "jpeg", "background": [300, 0, 0]}),
+            ("crop_image", {**INPUT, "left": -1, "top": 0, "width": 2, "height": 2}),
+            ("pad_image", {**INPUT, "width": 8192, "height": 8192}),
+            ("prepare_image_batch", {
+                "input_directory": "in", "output_directory": "out",
+                "recipe": {"output_format": "png", "extra_args": []},
+            }),
         )
         with patch("server.run_job") as job:
             for name, args in cases:
@@ -150,6 +164,23 @@ class FilesystemContractTest(unittest.IsolatedAsyncioTestCase):
             count = await mcp.call_tool("convert_image", args)
             self.assertEqual(count.structuredContent["code"], "invalid_input")
             worker.assert_not_called()
+
+    async def test_recipe_directory_paths_and_file_limit_before_native_dispatch(self):
+        (self.outputs / "escape").symlink_to(self.inputs, target_is_directory=True)
+        request = {
+            "input_directory": ".", "output_directory": "escape", "dry_run": True,
+            "recipe": {"output_format": "png"},
+        }
+        with patch("mcp_tools.boundary.invoke_worker") as worker:
+            escape = await mcp.call_tool("prepare_image_batch", request)
+            self.assertEqual(escape.structuredContent["code"], "invalid_input")
+            request["output_directory"] = "preview"
+            for index in range(33):
+                (self.inputs / f"{index}.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+            count = await mcp.call_tool("prepare_image_batch", request)
+            self.assertEqual(count.structuredContent["code"], "invalid_input")
+            worker.assert_not_called()
+        self.assertFalse((self.outputs / "preview").exists())
 
     async def test_worker_limits_timeout_and_output_cleanup(self):
         self.image("source.png")
