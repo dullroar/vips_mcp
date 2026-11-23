@@ -16,7 +16,9 @@ touches:
 lane: none
 requirements: [R2]
 gate: test -s tests/test_tool_contract.py && bash scripts/test_docker.sh && python3 scripts/check_context.py && git diff --check
-evidence: "The unchanged gate passed. Eight tests passed in the offline Docker container, including real MCP stdio discovery and resize."
+evidence: gate passed 2026-11-23 (driver-verified)
+claimed_by: codex cli-default
+claimed_at: "2026-11-23T03:35:18Z"
 ---
 
 # Enforce the FastMCP tool boundary
