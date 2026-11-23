@@ -8,8 +8,7 @@ RUN apt-get update \
 
 WORKDIR /app
 COPY requirements.txt .
-# server.py uses FastMCP from the MCP 1.x SDK.
-RUN python -m pip install --no-cache-dir -r requirements.txt 'mcp<2' \
+RUN python -m pip install --no-cache-dir -r requirements.txt \
     && useradd --create-home --user-group vips
 
 COPY . .

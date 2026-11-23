@@ -1,6 +1,6 @@
 ---
 id: 02-tool-boundary
-status: pending
+status: done
 depends_on: [01-backend-evidence]
 touches:
   - server.py
@@ -16,7 +16,7 @@ touches:
 lane: none
 requirements: [R2]
 gate: test -s tests/test_tool_contract.py && bash scripts/test_docker.sh && python3 scripts/check_context.py && git diff --check
-evidence: ""
+evidence: "The unchanged gate passed. Eight tests passed in the offline Docker container, including real MCP stdio discovery and resize."
 ---
 
 # Enforce the FastMCP tool boundary
@@ -35,4 +35,19 @@ Put contract tests in `tests/test_tool_contract.py` and ensure the Docker test e
 
 ## Resume notes
 
-Pending.
+The server exposes eight tools with strict schemas and fixed libvips
+operations. Set `VIPS_MCP_INPUT_ROOT` and `VIPS_MCP_OUTPUT_ROOT` to select
+the roots. Each defaults to the server's working directory. Paths use
+forward slashes and are relative to their root. A glob can use `*` and
+`?` in the final component. An image tool uses `output_file` as the
+output directory for a glob. Single-file transforms write PNG. Use
+`convert_image` to export JPEG or WebP.
+
+The worker uses the installed libvips library through pyvips. It processes
+a private input copy and limits encoded bytes during writes. The server
+publishes each completed image with a hard link on the output filesystem.
+The output filesystem must support hard links.
+
+The eight tests also passed on the Linux host outside the execution
+sandbox. Stdio timed out inside the execution sandbox. Windows was not
+tested.
