@@ -1,9 +1,15 @@
 ---
-gist: "Read when: reimplementing image operations in Python, adding a curated tool, changing vips_passthrough, or altering glob/batch behavior."
+gist: "Read when: adding a typed image tool, changing batch behavior, or considering Python image processing."
 ---
 
 # Delegate image operations to libvips
 
-**Decision.** Image operations go to libvips, which streams large images instead of loading them into a Python process. Focused tools cover common tasks and `vips_passthrough` reaches native operations not worth duplicating. Glob inputs expand in the server so batch work is one MCP operation with deterministic per-file outputs. `vipsheader` is its own executable for image information, not a `vips` subcommand.
+**Decision.** Send image operations to libvips instead of loading large images
+into Python arrays. Expose named tools with typed options. Expand globs only
+where the tool documents batch support. Do not accept arbitrary libvips
+arguments through MCP. See the [tool reference](../tool-reference.md) for the
+available operations.
 
-**Boundary.** Not a Python image-processing library or a replacement for the full libvips surface. The host must provide libvips; callers choose output formats and preserve required image semantics.
+**Boundary.** The server does not replace the full libvips interface. The host
+must provide libvips. Callers choose supported output formats and verify the
+image properties they need.

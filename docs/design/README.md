@@ -9,6 +9,6 @@ One durable design decision per file: the constraint, the choice, why, and what 
 <!-- BEGIN GENERATED CONTEXT INDEX -->
 
 * [delegate-to-libvips.md](./delegate-to-libvips.md).
-  Read when: reimplementing image operations in Python, adding a curated tool, changing vips_passthrough, or altering glob/batch behavior.
+  Read when: adding a typed image tool, changing batch behavior, or considering Python image processing.
 
 <!-- END GENERATED CONTEXT INDEX -->

@@ -1,0 +1,610 @@
+"""Execute one fixed libvips operation on a private input snapshot."""
+
+import json
+import sys
+import zipfile
+from fractions import Fraction
+from pathlib import Path
+
+import pyvips
+
+from .contracts import MAX_PIXELS, MIME_TYPES, ToolError
+
+MAX_AXIS = 16_384
+MAX_OUTPUT_AXIS = 8192
+LOADERS = {
+    "jpeg": "jpegload",
+    "png": "pngload",
+    "webp": "webpload",
+    "tiff": "tiffload",
+    "gif": "gifload",
+}
+PAGE_CODECS = {"webp", "tiff", "gif"}
+PYRAMID_TILE = 256
+PYRAMID_OVERLAP = 1
+MAX_PYRAMID_TILES = 1024
+
+
+def metadata(image, field, default):
+    return image.get(field) if image.get_typeof(field) else default
+
+
+def layout_supported(image):
+    return image.format == "uchar" and (
+        (image.interpretation == "b-w" and image.bands in {1, 2})
+        or (image.interpretation == "srgb" and image.bands in {3, 4})
+    )
+
+
+def load(source, codec, page=0):
+    options = {"fail_on": "truncated"}
+    if codec in PAGE_CODECS:
+        options.update(page=page, n=1)
+    return pyvips.Operation.call(LOADERS[codec], str(source), **options)
+
+
+def check_dimensions(width, height, max_axis):
+    if min(width, height) < 1 or max(width, height) > max_axis or width * height > MAX_PIXELS:
+        raise ToolError("invalid_input", "The image dimensions exceed the pixel limits.")
+
+
+def image_info(image, codec):
+    return {
+        "mime_type": MIME_TYPES[codec],
+        "width": image.width,
+        "height": image.height,
+        "bands": image.bands,
+        "has_alpha": bool(image.hasalpha()),
+        "icc_present": bool(image.get_typeof("icc-profile-data")),
+    }
+
+
+def source_info(image, codec, orientation, page, pages):
+    info = image_info(image, codec)
+    width, height = info["width"], info["height"]
+    if orientation in {5, 6, 7, 8}:
+        info.update(width=height, height=width)
+    return {
+        **info,
+        "stored_width": width,
+        "stored_height": height,
+        "orientation": orientation,
+        "page_index": page,
+        "page_count": pages,
+        "pixel_format": image.format,
+        "interpretation": image.interpretation,
+        "capability_notices": [] if layout_supported(image) else ["unsupported_pixel_layout"],
+    }
+
+
+def rounded(value):
+    return max(1, int(value + Fraction(1, 2)))
+
+
+def scaled_dimensions(image, scale):
+    return rounded(image.width * scale), rounded(image.height * scale)
+
+
+def resample(image, scale):
+    width, height = scaled_dimensions(image, scale)
+    check_dimensions(width, height, MAX_OUTPUT_AXIS)
+    if (width, height) == (image.width, image.height):
+        return image
+    alpha = image.hasalpha()
+    samples = image.premultiply() if alpha else image
+    result = samples.resize(width / image.width, vscale=height / image.height, kernel="lanczos3")
+    return result.unpremultiply().cast("uchar") if alpha else result
+
+
+def fit_scale(image, width, height, allow_upscale):
+    scale = min(Fraction(width, image.width), Fraction(height, image.height))
+    return scale if allow_upscale else min(scale, 1)
+
+
+def resize(image, request):
+    if request["scale_percent"] is not None:
+        return resample(image, Fraction(request["scale_percent"], 100))
+    return resample(image, fit_scale(image, **request["fit"]))
+
+
+def thumbnail(image, source, codec, request):
+    width = request["width"]
+    height = request["height"] or width
+    fill = request["mode"] == "fill"
+    allow_upscale = request["allow_upscale"]
+    crop = "none"
+    if fill:
+        scale = max(Fraction(width, image.width), Fraction(height, image.height))
+        if scale > 1 and not allow_upscale:
+            raise ToolError("invalid_input", "Filling this box requires enlargement.")
+        check_dimensions(*scaled_dimensions(image, scale), MAX_AXIS)
+        crop = request["crop"] or "centre"
+        expected_size = width, height
+    else:
+        scale = fit_scale(image, width, height, allow_upscale)
+        expected_size = scaled_dimensions(image, scale)
+    check_dimensions(*expected_size, MAX_OUTPUT_AXIS)
+    options = {
+        "height": height,
+        "size": "both" if allow_upscale else "down",
+        "crop": crop,
+        "fail_on": "truncated",
+    }
+    result = None
+    if codec in {"jpeg", "png"} and scale < 1:
+        # The operation chooses a loader. Confirm it is the same named loader
+        # used above before allowing thumbnail to use shrink-on-load.
+        detected = pyvips.vips_lib.vips_foreign_find_load(str(source).encode("utf-8"))
+        expected = pyvips.type_name(pyvips.type_find("VipsOperation", LOADERS[codec]))
+        if detected != pyvips.ffi.NULL and pyvips.ffi.string(detected).decode() == expected:
+            result = pyvips.Image.thumbnail(str(source), width, **options)
+    if result is None:
+        result = image.thumbnail_image(width, no_rotate=True, **options)
+    if (result.width, result.height) != expected_size:
+        if fill:
+            raise ToolError("native_failure", "libvips did not fill the requested thumbnail box.")
+        return resample(image, scale)
+    return result
+
+
+def color_profile(image, profile):
+    if profile == "preserve":
+        return image
+    if image.interpretation == "b-w":
+        if image.get_typeof("icc-profile-data"):
+            raise ToolError("unsupported_capability", "Embedded grayscale profiles are not supported for conversion.")
+        image = image.colourspace("srgb")
+    return image.icc_transform("srgb", input_profile="srgb", embedded=True, intent="relative", depth=8)
+
+
+def check_profile(image):
+    profile = metadata(image, "icc-profile-data", None)
+    expected = b"GRAY" if image.interpretation == "b-w" else b"RGB "
+    if profile is not None and (
+        len(profile) < 132
+        or int.from_bytes(profile[:4], "big") != len(profile)
+        or profile[16:20] != expected
+        or profile[36:40] != b"acsp"
+    ):
+        raise ToolError("unsupported_capability", "The embedded profile is incompatible.")
+
+
+def crop_image(image, request):
+    left, top = request["left"], request["top"]
+    width, height = request["width"], request["height"]
+    if left + width > image.width or top + height > image.height:
+        raise ToolError("invalid_input", "The crop is outside the oriented source.")
+    return image.extract_area(left, top, width, height)
+
+
+def opaque_background(image, background):
+    if isinstance(background, str):
+        value = 255 if background == "white" else 0
+        channels = image.bands - int(image.hasalpha())
+        return image, [value] * channels
+    if image.interpretation == "b-w":
+        if background[0] == background[1] == background[2]:
+            return image, [background[0]]
+        if image.get_typeof("icc-profile-data"):
+            raise ToolError("unsupported_capability", "A colored background requires compatible RGB pixels.")
+        image = image.colourspace("srgb")
+    return image, background
+
+
+def pad_image(image, request):
+    width, height = request["width"], request["height"]
+    image = resample(image, fit_scale(image, width, height, request["allow_upscale"]))
+    background = request["background"]
+    if background == "transparent":
+        if not image.hasalpha():
+            image = image.bandjoin(255)
+        samples = [0] * image.bands
+    else:
+        image, samples = opaque_background(image, background)
+        if image.hasalpha():
+            samples = [*samples, 255]
+    left, top = (width - image.width) // 2, (height - image.height) // 2
+    return image.embed(left, top, width, height, extend="background", background=samples)
+
+
+def flatten(image, background):
+    if not image.hasalpha():
+        return image
+    image, samples = opaque_background(image, background)
+    return image.flatten(background=samples)
+
+
+def check_layout(image, *, preserve_invalid_profile=False):
+    if not layout_supported(image):
+        raise ToolError("unsupported_capability", "This image layout is not supported for transforms.")
+    if not preserve_invalid_profile:
+        check_profile(image)
+
+
+def contact_sheet(scratch, assets, request):
+    images = []
+    pixels = 0
+    for stem, codec in assets.items():
+        image, _, _ = select_page(scratch / f"{stem}.{codec}", codec, 0)
+        check_layout(image)
+        pixels += image.width * image.height
+        if pixels > MAX_PIXELS:
+            raise ToolError("invalid_input", "The sheet exceeds its combined decoded pixel limit.")
+        images.append(image)
+    width, height = request["tile_width"], request["tile_height"]
+    background = request["background"]
+    tiles = []
+    for image in images:
+        tile = color_profile(image.autorot(), "use_srgb")
+        tile = pad_image(tile, {
+            "width": width, "height": height, "background": background, "allow_upscale": False,
+        })
+        tiles.append(flatten(tile, background))
+    _, samples = opaque_background(tiles[0], background)
+    return pyvips.Image.arrayjoin(
+        tiles, across=request["columns"], shim=request["spacing"], background=samples,
+    ), pixels
+
+
+def check_overlay(base, overlay):
+    check_layout(overlay)
+    if not overlay.hasalpha():
+        raise ToolError("invalid_input", "The overlay PNG must have an alpha channel.")
+    check_dimensions(overlay.width, overlay.height, 2048)
+    if base.width * base.height + overlay.width * overlay.height > MAX_PIXELS:
+        raise ToolError("invalid_input", "The composition exceeds its combined decoded pixel limit.")
+
+
+def compose_overlay(base, overlay, request):
+    overlay = overlay.autorot()
+    dx, dy = base.width - overlay.width, base.height - overlay.height
+    inset = request["inset"]
+    anchor = request["anchor"]
+    if anchor == "centre":
+        x, y = dx // 2, dy // 2
+    else:
+        x = inset if anchor.endswith("w") else dx - inset
+        y = inset if anchor.startswith("n") else dy - inset
+    if not (0 <= x <= dx and 0 <= y <= dy):
+        raise ToolError("invalid_input", "The overlay does not fit at the requested anchor.")
+    mark = color_profile(overlay, "use_srgb")
+    alpha = mark[3].linear(request["opacity_percent"] / 100, 0, uchar=True)
+    mark = mark.extract_band(0, n=3).bandjoin(alpha)
+    return color_profile(base, "use_srgb").composite2(mark, "over", x=x, y=y, compositing_space="srgb")
+
+
+def trim_border(image, request):
+    if image.hasalpha():
+        raise ToolError("invalid_input", "Border trimming requires an opaque input.")
+    image, samples = opaque_background(image, request["background"])
+    if min(image.width, image.height) < 3:
+        # find_trim applies a 3-by-3 median. Extend thin images by copying
+        # edge samples so native trim can still operate on the same pixels.
+        padded = image.embed(0, 0, max(3, image.width), max(3, image.height), extend="copy")
+    else:
+        padded = image
+    left, top, width, height = padded.find_trim(threshold=request["threshold"], background=samples)
+    width, height = min(width, image.width - left), min(height, image.height - top)
+    if width < request["min_width"] or height < request["min_height"]:
+        raise ToolError("invalid_input", "The trimmed image is empty or smaller than the requested minimum.")
+    rectangle = {"left": left, "top": top, "width": width, "height": height}
+    return image.extract_area(left, top, width, height), {"rectangle": rectangle}
+
+
+def filter_samples(operation, image, request):
+    alpha = image.hasalpha()
+    samples = image.extract_band(0, n=image.bands - 1) if alpha else image
+    if operation == "adjust_tone":
+        result = samples.gamma(exponent=1.25).linear(1.05, 4, uchar=True)
+    elif operation == "sharpen_image":
+        result = samples.sharpen(sigma=0.8)
+    elif request["preset"] == "median3":
+        result = samples.rank(3, 3, 4)
+    else:
+        result = samples.gaussblur(0.8)
+    if alpha:
+        result = result.bandjoin(image[image.bands - 1])
+    return result
+
+
+def channel_image(image, channel):
+    if channel == "alpha" and image.hasalpha():
+        selected = image[image.bands - 1]
+    elif channel == "luma":
+        if image.interpretation == "srgb":
+            image = color_profile(image, "use_srgb").colourspace("b-w")
+        selected = image[0]
+    elif channel in {"red", "green", "blue"} and image.interpretation == "srgb":
+        selected = image[("red", "green", "blue").index(channel)]
+    else:
+        raise ToolError("invalid_input", "The requested channel is missing.")
+    selected = selected.copy(interpretation="b-w")
+    selected.remove("icc-profile-data")
+    return selected
+
+
+def histogram(image, request):
+    channel, bins = request["channel"], request["bins"]
+    native = channel_image(image, channel).hist_find()
+    counts = [int(value) for value in native.tolist()[0]]
+    counts.extend([0] * (256 - len(counts)))
+    step = 256 // bins
+    return {
+        "channel": channel, "bins": bins, "sample_count": image.width * image.height,
+        "counts": [sum(counts[start:start + step]) for start in range(0, 256, step)],
+        "clipped_low": counts[0], "clipped_high": counts[255],
+    }
+
+
+def transform(operation, image, source, codec, request):
+    if operation == "resize_image":
+        return resize(image, request)
+    if operation == "thumbnail":
+        return thumbnail(image, source, codec, request)
+    if operation == "rotate_image" and request["rotation"] != "auto":
+        return image.rot(f"d{request['rotation']}")
+    if operation == "flip_image":
+        return image.flip(request["direction"])
+    if operation == "crop_image":
+        return crop_image(image, request)
+    if operation == "pad_image":
+        return pad_image(image, request)
+    if operation == "strip_icc":
+        image = image.copy()
+        image.remove("icc-profile-data")
+    if operation == "prepare_image_batch" and (request["scale_percent"] is not None or request["fit"] is not None):
+        image = resize(image, request)
+    if operation in {"convert_image", "convert_color_profile", "prepare_image_batch"}:
+        image = color_profile(image, request["profile"])
+    return image
+
+
+def prepare_output(image, codec, request):
+    if codec == "jpeg" and image.hasalpha():
+        background = request["background"]
+        if background is None:
+            raise ToolError("invalid_input", "JPEG output with alpha requires a background.")
+        image = flatten(image, background)
+    check_dimensions(image.width, image.height, MAX_OUTPUT_AXIS)
+    return image
+
+
+def write_target(output, limit, encode, *, seekable=False, drain_on_limit=False):
+    exceeded = False
+    with output.open("x+b") as stream:
+        def write(chunk):
+            nonlocal exceeded
+            if exceeded or stream.tell() + len(chunk) > limit:
+                exceeded = True
+                # The 8.14 Deep Zoom ZIP writer can retry a failed write
+                # indefinitely. Drain that writer without growing the file.
+                return len(chunk) if drain_on_limit else -1
+            return stream.write(chunk)
+
+        def seek(offset, whence):
+            nonlocal exceeded
+            position = stream.seek(offset, whence)
+            if position > limit:
+                exceeded = True
+                return -1
+            return position
+
+        target = pyvips.TargetCustom()
+        target.on_write(write)
+        if seekable:
+            target.on_seek(seek)
+            target.on_read(stream.read)
+        try:
+            encode(target)
+        finally:
+            if exceeded:
+                raise ToolError("invalid_input", "The output exceeded its byte limit.")
+
+
+def save(image, output, codec, request, limit):
+    def encode(target):
+        if codec == "png":
+            image.pngsave_target(target, compression=6, bitdepth=8)
+        elif codec == "jpeg":
+            image.jpegsave_target(target, Q=85, subsample_mode="on")
+        elif codec == "tiff":
+            image.tiffsave_target(
+                target, tile=True, tile_width=request["tile_size"], tile_height=request["tile_size"],
+                compression="deflate", pyramid=request["pyramid"], subifd=request["pyramid"],
+            )
+        else:
+            image.webpsave_target(target, Q=82, lossless=request["webp_mode"] == "lossless")
+
+    write_target(output, limit, encode, seekable=codec == "tiff")
+    # Check the encoded header through the same fixed loader.
+    encoded = load(output, codec)
+    info = image_info(encoded, codec)
+    if codec == "tiff":
+        info.update(
+            tile_width=request["tile_size"], tile_height=request["tile_size"],
+            compression="deflate", levels=1 + metadata(encoded, "n-subifds", 0),
+        )
+    return info
+
+
+def split_channels(image, scratch, request, byte_limit, file_byte_limit):
+    channels = [(name, channel_image(image, name)) for name in request["channels"]]
+    check_dimensions(image.width, image.height, MAX_OUTPUT_AXIS)
+    output = scratch / "output"
+    output.mkdir()
+    files = []
+    for name, selected in channels:
+        filename = f"{name}.png"
+        path = output / filename
+        info = save(selected, path, "png", request, min(byte_limit, file_byte_limit))
+        byte_limit -= path.stat().st_size
+        files.append({"channel": name, "output_file": filename, **info})
+    return {"channels": files}
+
+
+def pyramid_layout(width, height):
+    sizes = [(width, height)]
+    while max(width, height) > 1:
+        width, height = (width + 1) // 2, (height + 1) // 2
+        sizes.append((width, height))
+    layout = [
+        ((width + PYRAMID_TILE - 1) // PYRAMID_TILE, (height + PYRAMID_TILE - 1) // PYRAMID_TILE)
+        for width, height in reversed(sizes)
+    ]
+    if sum(columns * rows for columns, rows in layout) > MAX_PYRAMID_TILES:
+        raise ToolError("invalid_input", "The pyramid exceeds the 1024-tile limit.")
+    return layout
+
+
+def make_pyramid(image, scratch, request, byte_limit, file_byte_limit):
+    layout = pyramid_layout(image.width, image.height)
+    background = request["background"]
+    if image.hasalpha() and background is None:
+        raise ToolError("invalid_input", "Pyramid output with alpha requires a background.")
+    image = flatten(color_profile(image, "use_srgb"), background)
+
+    descriptor = "image.dzi"
+    names = {"untitled.dzi": descriptor}
+    levels = []
+    for level, (columns, rows) in enumerate(layout):
+        levels.append({"level": level, "tile_count": columns * rows})
+        for y in range(rows):
+            for x in range(columns):
+                tile = f"{level}/{x}_{y}.jpg"
+                names[f"untitled_files/{tile}"] = f"image_files/{tile}"
+
+    # Use a bounded native ZIP target before staging the descriptor and tiles.
+    # This caps bytes during native writes, including on filesystems without quotas.
+    archive = scratch / "pyramid.zip"
+    write_target(
+        archive, min(byte_limit, file_byte_limit),
+        lambda target: image.dzsave_target(
+            target, layout="dz", container="zip", compression=0,
+            tile_size=PYRAMID_TILE, overlap=PYRAMID_OVERLAP, depth="onepixel",
+            suffix=".jpg[Q=85,strip]",
+        ),
+        drain_on_limit=True,
+    )
+    output = scratch / "output"
+    output.mkdir()
+    with zipfile.ZipFile(archive) as tiles:
+        # libvips 8.14 adds an outer archive directory.
+        prefix = "untitled/" if "untitled/untitled.dzi" in tiles.namelist() else ""
+        members = {
+            item.filename: item for item in tiles.infolist()
+            if item.filename != prefix + "untitled_files/vips-properties.xml"
+        }
+        if members.keys() != {prefix + name for name in names}:
+            raise ToolError("native_failure", "libvips produced an unexpected pyramid layout.")
+        for name, relative in names.items():
+            member = members[prefix + name]
+            if not 0 < member.file_size <= min(file_byte_limit, byte_limit):
+                raise ToolError("invalid_input", "The output exceeded its byte limit.")
+            byte_limit -= member.file_size
+            path = output / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with tiles.open(member) as source, path.open("xb") as target:
+                while chunk := source.read(64 * 1024):
+                    target.write(chunk)
+    archive.unlink()
+    return {
+        "descriptor": descriptor, "width": image.width, "height": image.height,
+        "tile_size": PYRAMID_TILE, "overlap": PYRAMID_OVERLAP, "tile_count": len(names) - 1,
+        "levels": levels,
+    }
+
+
+def select_page(source, codec, page):
+    first = load(source, codec)
+    pages = metadata(first, "n-pages", 1)
+    if not 1 <= pages <= 32 or page >= pages:
+        raise ToolError("invalid_input", "The source page count or selected page is out of range.")
+    image = load(source, codec, page) if page else first
+    check_dimensions(image.width, image.height, MAX_AXIS)
+    orientation = metadata(image, "orientation", 1)
+    if orientation not in range(1, 9):
+        raise ToolError("invalid_input", "The stored orientation is invalid.")
+    return image, orientation, pages
+
+
+def export(operation, image, source, codec, scratch, payload, pages):
+    request = payload["request"]
+    extra = {}
+    if operation == "flatten_alpha":
+        image = flatten(image, request["background"])
+    elif operation == "trim_border":
+        image, extra = trim_border(image, request)
+    elif operation in {"adjust_tone", "sharpen_image", "denoise_image"}:
+        image = filter_samples(operation, image, request)
+    elif operation == "extract_page":
+        extra = {"page_index": request["page_index"], "page_count": pages}
+    elif operation == "make_mask":
+        luma = color_profile(image, "use_srgb").colourspace("b-w")[0]
+        image = luma >= request["threshold"]
+        image.remove("icc-profile-data")
+    else:
+        image = transform(operation, image, source, codec, request)
+    output_codec = "tiff" if operation == "make_tiled_tiff" else request.get("output_format", "png")
+    image = prepare_output(image, output_codec, request)
+    info = image_info(image, output_codec) if payload["dry_run"] else save(
+        image, scratch / "output", output_codec, request, payload["byte_limit"],
+    )
+    return {**info, **extra}
+
+
+def execute(scratch, payload):
+    operation = payload["operation"]
+    codec = payload["codec"]
+    source = scratch / f"source.{codec}"
+    request = payload["request"]
+    pixels = 0
+    try:
+        if operation == "create_contact_sheet":
+            image, pixels = contact_sheet(scratch, payload["assets"], request)
+            check_dimensions(image.width, image.height, MAX_OUTPUT_AXIS)
+            info = save(image, scratch / "output", "png", request, payload["byte_limit"])
+            return {"status": "ok", **info, "input_pixels": pixels}
+        page = request["page_index"]
+        image, orientation, pages = select_page(source, codec, page)
+        selected_pixels = image.width * image.height
+        if operation == "compose_overlay":
+            overlay, _, _ = select_page(scratch / "overlay.png", "png", 0)
+            check_overlay(image, overlay)
+            selected_pixels += overlay.width * overlay.height
+        if selected_pixels > payload["pixel_limit"]:
+            raise ToolError("invalid_input", "The batch exceeds its decoded pixel limit.")
+        pixels = selected_pixels
+        if operation == "get_info":
+            info = source_info(image, codec, orientation, page, pages)
+        else:
+            check_layout(image, preserve_invalid_profile=operation == "strip_icc")
+            image = image.autorot()
+            if operation == "compose_overlay":
+                image = compose_overlay(image, overlay, request)
+            if operation == "image_histogram":
+                info = histogram(image, request)
+            elif operation == "split_channels":
+                info = split_channels(image, scratch, request, payload["byte_limit"], payload["file_byte_limit"])
+            elif operation == "make_image_pyramid":
+                info = make_pyramid(image, scratch, request, payload["byte_limit"], payload["file_byte_limit"])
+            else:
+                info = export(operation, image, source, codec, scratch, payload, pages)
+        return {"status": "ok", **info, "input_pixels": pixels}
+    except ToolError as exc:
+        return {**exc.response(), "input_pixels": pixels}
+    except (OSError, pyvips.Error, zipfile.BadZipFile):
+        return {
+            **ToolError("native_failure", "libvips could not process this image.").response(),
+            "input_pixels": pixels,
+        }
+
+
+def main():
+    pyvips.cache_set_max(0)
+    scratch = Path(sys.argv[1])
+    result = execute(scratch, json.load(sys.stdin))
+    (scratch / "result.json").write_text(json.dumps(result), encoding="utf-8")
+
+
+if __name__ == "__main__":
+    main()
