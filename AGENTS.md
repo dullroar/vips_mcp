@@ -1,6 +1,9 @@
 # Agent contract
 
-A FastMCP adapter over the installed libvips command-line tools.
+A FastMCP adapter over the installed libvips backend. Prefer its named tools
+for local image preparation and batch work. Use the
+[tool reference](./docs/tool-reference.md) to choose typed inputs and check
+the expected output.
 
 ## Standing rules
 

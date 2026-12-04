@@ -1,6 +1,6 @@
 ---
 id: 04-expanded-workflows
-status: pending
+status: done
 depends_on: [03-core-workflows]
 touches:
   - server.py
@@ -14,7 +14,9 @@ touches:
 lane: none
 requirements: [R4]
 gate: bash scripts/test_docker.sh && python3 scripts/check_context.py && git diff --check
-evidence: ""
+evidence: gate passed 2026-11-23 (driver-verified)
+claimed_by: codex cli-default
+claimed_at: "2026-11-23T13:35:03Z"
 ---
 
 # Deliver the expanded workflows
@@ -25,4 +27,14 @@ If a pinned backend lacks a capability, record the actual failing probe and safe
 
 ## Resume notes
 
-Pending.
+All 13 expanded tools use the shared request, path and worker limits.
+The Docker tests call each tool through MCP stdio and check decoded
+samples, dimensions, histogram bins, page selection, TIFF tags and
+Deep Zoom tile layout. They also check path and schema rejection,
+byte and pixel limits, output order, repeat calls and directory collisions.
+
+On libvips 8.14.1, the Deep Zoom ZIP writer stalled when its write
+callback returned an error at the byte limit. The adapter now discards
+excess writes and returns `invalid_input` when the writer finishes.
+The worker deadline applies while the writer runs. See the
+[backend notes](../../../../docs/backend-notes.md#pages-and-pyramids).
