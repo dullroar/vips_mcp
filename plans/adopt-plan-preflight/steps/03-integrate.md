@@ -26,4 +26,4 @@ evidence: ""
 
 ## Resume notes
 
-(none)
+Work is complete. The `check` job in `context.yml` now runs `python3 scripts/plan_preflight.py --all`. No action was added. `docs/plan-preflight.md` is new and linked from `docs/README.md`. `build_indexes.py` made no change, and no line endings changed.
