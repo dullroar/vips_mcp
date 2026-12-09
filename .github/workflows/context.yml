@@ -41,5 +41,7 @@ jobs:
         run: python3 scripts/secret_guard.py --range "$BASE_SHA..$HEAD_SHA"
       - name: Check indexes, plans, links and secrets
         run: python3 scripts/check_context.py
+      - name: Check plans for touch overlaps and shared lanes
+        run: python3 scripts/plan_preflight.py --all
       - name: Test the Docker image
         run: bash scripts/test_docker.sh
