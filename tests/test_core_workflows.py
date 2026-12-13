@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from test_stdio import with_server
+from test_stdio import native_header, with_server
 
 
 class CoreWorkflowsTest(unittest.IsolatedAsyncioTestCase):
@@ -24,7 +24,7 @@ class CoreWorkflowsTest(unittest.IsolatedAsyncioTestCase):
         return self.native("vipsheader", "-f", field, path)
 
     def shape(self, path):
-        return tuple(int(self.header(path, field)) for field in ("width", "height", "bands"))
+        return tuple(int(value) for value in native_header(self.root / path, ("width", "height", "bands")))
 
     def sample(self, path, x=0, y=0):
         return tuple(int(value) for value in self.vips("getpoint", path, str(x), str(y)).split())
