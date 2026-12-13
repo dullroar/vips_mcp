@@ -9,6 +9,25 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 
+def native_header(path, fields):
+    """Read requested fields from one independent libvips header inspection."""
+    output = subprocess.check_output(
+        ["vipsheader", "-a", str(path)], text=True, timeout=10
+    )
+    found = {}
+    # The first line summarizes the image and starts with the input path.
+    for line in output.splitlines()[1:]:
+        key, separator, value = line.partition(": ")
+        if separator and key in fields:
+            if key in found:
+                raise ValueError(f"Duplicate vipsheader field: {key}")
+            found[key] = value
+    missing = set(fields) - found.keys()
+    if missing:
+        raise ValueError(f"Missing vipsheader fields: {sorted(missing)}")
+    return tuple(found[field] for field in fields)
+
+
 async def with_server(directory, check):
     server = Path(__file__).resolve().parents[1] / "server.py"
     params = StdioServerParameters(
@@ -49,8 +68,4 @@ class StdioTest(unittest.IsolatedAsyncioTestCase):
 
             await asyncio.wait_for(with_server(directory, check), timeout=30)
 
-            for field, expected in (("width", "20"), ("height", "15")):
-                header = subprocess.check_output(
-                    ["vipsheader", "-f", field, str(output)], text=True, timeout=10
-                )
-                self.assertEqual(header.strip(), expected, field)
+            self.assertEqual(native_header(output, ("width", "height")), ("20", "15"))

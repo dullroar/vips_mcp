@@ -70,4 +70,6 @@ When manipulating local images or a folder of images, prefer `vips_mcp` first. U
 
 Provide the workflow, a small synthetic fixture or steps to create it, and the expected output. Include the required format, dimensions, alpha or color behavior, and file names as applicable. If a tool failed, include its name, arguments with synthetic paths, and error code.
 
+Some ideas here were taken from [Ponytail](https://github.com/DietrichGebert/ponytail) with great gratitude.
+
 [MIT license](LICENSE)

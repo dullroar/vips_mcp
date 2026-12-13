@@ -12,6 +12,12 @@ the expected output.
 - Write in Simplified Technical English. Use short sentences, active voice and consistent terms.
 - Do not weaken the controls. You may run the local checks at any time. CI runs them in all cases. Do not change or disable the controls, the pin (`scripts/controls-requirements.txt`), `controls.toml` or the workflows to make an unrelated task pass. The driver checks the gate and `touches` of each step. A change to the gate or a file outside `touches` fails the step. Send each piece of work to the cheapest executor that can do it, and let the gate decide if the work is done. The full policy is at https://github.com/dullroar/ralph-looper/blob/main/docs/routing.md.
 
+<!-- BEGIN SHARED IMPLEMENTATION RULE -->
+## Implementation rule
+
+Before planning or changing code, confirm the need and trace the callers and data. Choose a solution in this order: existing repository code, standard library or platform features, installed dependencies, then a small complete implementation. Justify each new dependency, abstraction or option with a current requirement. Remove obsolete code when the contract permits it. Preserve security, accessibility, validation, error handling, correctness and effective tests.
+<!-- END SHARED IMPLEMENTATION RULE -->
+
 ## Load context in this order
 
 1. Read this file.
@@ -42,6 +48,12 @@ Do not duplicate a fact across layers. Correct its canonical source.
 - Parallel steps must have no dependency between them and no overlapping `touches`; if independence is uncertain, serialize. After parallel steps merge, run the spec's combined validation.
 - A step is done only with recorded evidence. Keep status, evidence and resume notes in the step file. Keep logs, locks and other runtime files outside the repository.
 - Retiring a rule, correcting documentation, and tolerating a known violation are different outcomes; record which one. See the [spec template](./plans/for-each-plan/spec.md).
+
+## Test maintenance
+
+- Load and validate reusable immutable facts once per relevant snapshot or isolated worker. Do not cache mutable inputs across requests. Keep test outputs and other mutable state local to each test. Preserve resource-checked worker and process boundaries.
+- Keep independent native checks of encoded output dimensions, metadata and pixels. Check the existing assertion owner before adding a test. If an assertion is retired, map its exact owner, invariant and every consuming requirement and gate to the retained check. Keep negative and failure-path tests.
+- Run `bash scripts/test_docker.sh` for the full Docker gate. It uses indexed worktree files; stage new files first. Record the exact candidate and results. For hosted evidence, identify the exact candidate and the `check` and `controls` jobs. Report skipped, missing, failed or stale checks separately; none is a pass.
 
 ## Validation
 
