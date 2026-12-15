@@ -42,7 +42,7 @@ def workflow_commands(text: str) -> list[str]:
     return found
 
 
-def compare(workflow: list[str], level: list[str]) -> list[str]:
+def compare(workflow: list[str], level: list[str], ci_only: list[str]) -> list[str]:
     """Return one finding for each difference.
 
     Known differences, ignored on purpose:
@@ -50,8 +50,11 @@ def compare(workflow: list[str], level: list[str]) -> list[str]:
       the secret guard). The comparison uses each command one time.
     - The workflow orders its commands by job. The level orders them for one
       sequential run. The comparison ignores the order.
+    - A workflow command that starts with a `ci_only` prefix runs only in hosted
+      CI. The level does not have it.
     """
-    wanted, declared = set(workflow), set(level)
+    wanted = {cmd for cmd in workflow if not any(cmd.startswith(p) for p in ci_only)}
+    declared = set(level)
     findings = [f"missing from the full level: {cmd}" for cmd in sorted(wanted - declared)]
     findings += [f"not in the workflow: {cmd}" for cmd in sorted(declared - wanted)]
     return findings
@@ -82,10 +85,12 @@ class DeclarationShape(unittest.TestCase):
                     continue
                 self.assertTrue((ROOT / path).is_file(), f"{path} does not exist")
 
-    def test_ci_only_prefixes_match_a_command(self):
+    def test_ci_only_prefixes_match_a_workflow_command_only(self):
         full = self.data["levels"]["full"]
+        workflow = workflow_commands((ROOT / full["ci_workflow"]).read_text(encoding="utf-8"))
         for prefix in full.get("ci_only", []):
-            self.assertTrue(any(cmd.startswith(prefix) for cmd in full["commands"]), prefix)
+            self.assertTrue(any(cmd.startswith(prefix) for cmd in workflow), prefix)
+            self.assertFalse(any(cmd.startswith(prefix) for cmd in full["commands"]), prefix)
 
 
 class WorkflowParity(unittest.TestCase):
@@ -93,24 +98,29 @@ class WorkflowParity(unittest.TestCase):
         self.data = load()
         full = self.data["levels"]["full"]
         self.level = full["commands"]
+        self.ci_only = full.get("ci_only", [])
         self.workflow = workflow_commands((ROOT / full["ci_workflow"]).read_text(encoding="utf-8"))
 
     def test_workflow_matches_the_full_level(self):
-        self.assertEqual(compare(self.workflow, self.level), [])
+        self.assertEqual(compare(self.workflow, self.level, self.ci_only), [])
 
     def test_a_changed_command_is_found(self):
         changed = [c.replace("--tracked", "--all") for c in self.workflow]
-        findings = compare(changed, self.level)
+        findings = compare(changed, self.level, self.ci_only)
         self.assertTrue(any(f.startswith("missing") for f in findings))
         self.assertTrue(any(f.startswith("not in the workflow") for f in findings))
 
     def test_a_new_workflow_command_is_found(self):
-        findings = compare(self.workflow + ["python3 scripts/new_check.py"], self.level)
+        findings = compare(self.workflow + ["python3 scripts/new_check.py"], self.level, self.ci_only)
         self.assertEqual(findings, ["missing from the full level: python3 scripts/new_check.py"])
 
     def test_a_removed_workflow_command_is_found(self):
-        findings = compare(self.workflow[:-1], self.level)
+        findings = compare(self.workflow[:-1], self.level, self.ci_only)
         self.assertEqual(findings, [f"not in the workflow: {self.workflow[-1]}"])
+
+    def test_an_empty_ci_only_is_found(self):
+        findings = compare(self.workflow, self.level, [])
+        self.assertTrue(any("--range" in f for f in findings))
 
 
 if __name__ == "__main__":

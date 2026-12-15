@@ -13,7 +13,6 @@ timeout_minutes = 10
 [levels.full]
 commands = [
   "python3 scripts/secret_guard.py --tracked",
-  "python3 scripts/secret_guard.py --range \"$BASE_SHA..$HEAD_SHA\"",
   "python3 scripts/check_context.py",
   "python3 scripts/plan_preflight.py --all",
   "bash scripts/test_docker.sh",
