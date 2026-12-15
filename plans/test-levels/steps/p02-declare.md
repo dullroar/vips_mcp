@@ -12,9 +12,9 @@ touches:
 lane: none
 requirements: [R2]
 gate: test -s test-levels.toml && python3 tests/test_levels_parity.py && grep -q '^result: pass$' plans/test-levels/records/audit.md && grep -q '^ids-equal: yes$' plans/test-levels/records/audit.md && grep -q '^validator: ok$' plans/test-levels/records/declare.md && grep -q '^full-level: passed$' plans/test-levels/records/declare.md && grep -q '^ids-equal-to-audit: yes$' plans/test-levels/records/declare.md && grep -Eq '^runner-commit: [0-9a-f]{40}$' plans/test-levels/records/declare.md && python3 scripts/build_indexes.py --check && python3 scripts/plan_preflight.py plans/test-levels && python3 scripts/check_context.py && git diff --check
-claimed_by: ""
-claimed_at: ""
-evidence: "Gate command of this file passed on 2026-12-14. Checked head 63dc109: validator ok, full level CHECK PASSED (71.8 s), IDs equal to audit (59). See records/declare.md."
+claimed_by: claude cli-default
+claimed_at: "2026-12-15T04:11:55Z"
+evidence: gate passed 2026-12-15 at tree d3afdb24e964 (driver-verified)
 ---
 
 # Declare the test levels and test them against the workflow
