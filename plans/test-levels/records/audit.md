@@ -1,6 +1,6 @@
 # Audit record
 
-base-commit: c4073e88a14d37dcec18ef9453888208d0d2f446
+base-commit: 595c0851b7754dccfea9c428e6e8eb76d8555521
 python-version: 3.12.3
 suite-command: bash scripts/test_docker.sh
 id-format: unittest-verbose
@@ -13,20 +13,20 @@ ci-command: context.yml: python3 scripts/secret_guard.py --range "$BASE_SHA..$HE
 ci-command: context.yml: python3 scripts/check_context.py
 ci-command: context.yml: python3 scripts/plan_preflight.py --all
 ci-command: context.yml: bash scripts/test_docker.sh
-run-1-seconds: 70.7
+run-1-seconds: 71.1
 run-1-exit: 0
-run-1-ids: 58
-run-1-id-hash: 6a879fd75f7c5a8e
-run-2-seconds: 63.6
+run-1-ids: 59
+run-1-id-hash: 97f190de88b0181e
+run-2-seconds: 62.2
 run-2-exit: 0
-run-2-ids: 58
-run-2-id-hash: 6a879fd75f7c5a8e
-run-3-seconds: 62.1
+run-2-ids: 59
+run-2-id-hash: 97f190de88b0181e
+run-3-seconds: 61.7
 run-3-exit: 0
-run-3-ids: 58
-run-3-id-hash: 6a879fd75f7c5a8e
+run-3-ids: 59
+run-3-id-hash: 97f190de88b0181e
 report-split: no
-median-seconds: 63.6
+median-seconds: 62.2
 ids-equal: yes
 result: pass
 
