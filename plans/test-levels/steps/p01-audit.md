@@ -9,9 +9,9 @@ touches:
 lane: none
 requirements: [R1]
 gate: test -s plans/test-levels/records/audit.md && grep -Eq '^base-commit: [0-9a-f]{40}$' plans/test-levels/records/audit.md && grep -Eq '^python-version: 3\.' plans/test-levels/records/audit.md && grep -q '^ci-command: ' plans/test-levels/records/audit.md && grep -Eq '^run-3-seconds: [0-9.]+$' plans/test-levels/records/audit.md && (grep -q '^result: pass$' plans/test-levels/records/audit.md || grep -q '^report-split: yes$' plans/test-levels/records/audit.md) && python3 scripts/build_indexes.py --check && python3 scripts/plan_preflight.py plans/test-levels && python3 scripts/check_context.py && git diff --check
-claimed_by: ""
-claimed_at: ""
-evidence: "2026-12-14: gate run as separate commands (the compound form was refused): record greps all match (report-split: yes), build_indexes --check, plan_preflight (0 errors), check_context, git diff --check all pass. Audit exit 2 = report-split, accepted by the gate."
+claimed_by: claude cli-default
+claimed_at: "2026-12-15T04:01:48Z"
+evidence: gate passed 2026-12-15 at tree 04a394500014 (driver-verified)
 ---
 
 # Audit the base state and the test IDs of the target
