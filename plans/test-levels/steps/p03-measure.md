@@ -1,6 +1,6 @@
 ---
 id: p03-measure
-status: pending
+status: done
 depends_on: [p02-declare]
 touches:
   - plans/test-levels/records/measure.md
@@ -10,7 +10,7 @@ requirements: [R3]
 gate: test -s plans/test-levels/records/measure.md && grep -Eq '^\| full \| 3 \| 0 \| 6/6 \|' plans/test-levels/records/measure.md && grep -Eq '^\| new \| 3 \| 0 \| 6/6 \|' plans/test-levels/records/measure.md && grep -q '^median-full: ' plans/test-levels/records/measure.md && grep -q '^median-new: ' plans/test-levels/records/measure.md && grep -q '^full-run-reduction-percent: ' plans/test-levels/records/measure.md && grep -Eq '^criterion-7: (met|not met: .+)$' plans/test-levels/records/measure.md && grep -q '^acceptance-ids-equal: ' plans/test-levels/records/measure.md && python3 scripts/build_indexes.py --check && python3 scripts/plan_preflight.py plans/test-levels && python3 scripts/check_context.py && git diff --check
 claimed_by: ""
 claimed_at: ""
-evidence: ""
+evidence: "2026-12-14: gate parts passed, run one by one (7 record lines matched by grep; build_indexes.py --check, plan_preflight.py plans/test-levels, check_context.py, git diff --check all clean). Skipped: the gate as one compound command (Bash denied it); hosted CI time (not measured)."
 ---
 
 # Measure the old and the new schedule in scratch clones
@@ -46,5 +46,7 @@ If you cannot finish, write "Resume notes" below. Keep the status `in_progress`.
 Worker note (orchestrator): read `RALPH_RUNNER`, `REPOS_ROOT` and `RALPH_WORK` with `env` or `python3 -c "import os; print(os.environ.get('RALPH_RUNNER'))"`, then write the literal path into each later command. The agent allowlist refuses `printenv`, commands that expand a variable such as `$RALPH_RUNNER`, and `ls`, `mkdir` or `cd` on paths outside this worktree. `python3 <literal path>/plans/test-scheduling/pilot/<tool>.py ...` is allowed, and the tools make their own scratch directories. A refused command is not a refused Bash: try the allowed form before you report `blocked`.
 
 ## Resume notes
+
+Attempt 3: ran `python3 -I <runner>/plans/test-scheduling/pilot/measure.py --target . --fixture-file tests/fixtures/plan_preflight/clean/steps/s1.md --files scripts/build_context_indexes.py scripts/check_links.py scripts/check_plan.py scripts/install_hooks.sh scripts/prit-lib.sh --repeats 3` at base revision 25b53c1. Exit 0. The first run hit the 10-minute background limit and was stopped; the second run (60-minute limit) finished. Record copied unchanged to `plans/test-levels/records/measure.md` with a Notes section. Result: full 410.13 s median, new 215.91 s median, 50.0 percent fewer full runs, criterion-7 met. Skipped check: hosted CI time (the tool does not measure it).
 
 Operator amendment 2: attempt 2 was blocked because the pilot tools removed or rewrote `test-levels.toml`, and the parity test of this repository failed in every clone. The runner has repaired tools now (parent step 14b): the full arm runs the old runner and never touches the declaration; the new arm uses the declaration as it is. Run the same tool command again. Do not change the tool, the declaration or a test.
