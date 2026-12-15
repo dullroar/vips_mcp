@@ -1,6 +1,6 @@
 ---
 id: p01-audit
-status: pending
+status: done
 depends_on: []
 touches:
   - plans/test-levels/records/audit.md
@@ -11,7 +11,7 @@ requirements: [R1]
 gate: test -s plans/test-levels/records/audit.md && grep -Eq '^base-commit: [0-9a-f]{40}$' plans/test-levels/records/audit.md && grep -Eq '^python-version: 3\.' plans/test-levels/records/audit.md && grep -q '^ci-command: ' plans/test-levels/records/audit.md && grep -Eq '^run-3-seconds: [0-9.]+$' plans/test-levels/records/audit.md && (grep -q '^result: pass$' plans/test-levels/records/audit.md || grep -q '^report-split: yes$' plans/test-levels/records/audit.md) && python3 scripts/build_indexes.py --check && python3 scripts/plan_preflight.py plans/test-levels && python3 scripts/check_context.py && git diff --check
 claimed_by: ""
 claimed_at: ""
-evidence: ""
+evidence: "2026-12-14: gate run as separate commands (the compound form was refused): record greps all match (report-split: yes), build_indexes --check, plan_preflight (0 errors), check_context, git diff --check all pass. Audit exit 2 = report-split, accepted by the gate."
 ---
 
 # Audit the base state and the test IDs of the target
@@ -51,4 +51,7 @@ Worker note (orchestrator): read `RALPH_RUNNER`, `REPOS_ROOT` and `RALPH_WORK` w
 
 ## Resume notes
 
-(none)
+- Revision: base commit `cab7716bb180511e334f4aaba2e470dd4ba6efc5` (index commit on the step branch).
+- Command: `python3 -I <runner>/plans/test-scheduling/pilot/audit.py --target . --suite-cmd "bash scripts/test_docker.sh" --out <scratch>/audit.md --scratch <scratch dir>`
+- Result: exit 2, `report-split: yes`. Three runs passed with exit 0 (71.7, 62.0, 62.2 seconds). IDs not read (41 parsed, 51 in summary). `p02-declare` fixes the report.
+- First try ran before the index commit and failed in the container (`build_indexes.py`); not used.
