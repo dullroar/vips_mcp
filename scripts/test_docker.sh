@@ -26,6 +26,32 @@ git ls-files --cached --deduplicate -z \
 
 docker build --tag "$image" "$snapshot"
 built=true
+
+# The runner report goes to its own file. The server logs stay on stderr. The
+# report prints after the suite ends, so that logs cannot split its rows.
+# Discovery and exit status are the same as for `python -m unittest discover -s tests -v`.
+container_script=$(cat <<'EOF'
+python scripts/check_context.py
+report=$(mktemp)
+status=0
+python -c '
+import sys
+import unittest
+
+with open(sys.argv[1], "w", encoding="utf-8") as stream:
+    runner = unittest.TextTestRunner(stream=stream, verbosity=2)
+    program = unittest.main(
+        module=None,
+        argv=["unittest", "discover", "-s", "tests", "-v"],
+        testRunner=runner,
+        exit=False,
+    )
+sys.exit(0 if program.result.wasSuccessful() else 1)
+' "$report" || status=$?
+cat "$report"
+exit "$status"
+EOF
+)
 docker run --rm --name "$run_name" --network none --read-only \
     --tmpfs /tmp:rw,nosuid,nodev,mode=1777 "$image" \
-    bash -ec 'python scripts/check_context.py && python -m unittest discover -s tests -v'
+    bash -ec "$container_script"
