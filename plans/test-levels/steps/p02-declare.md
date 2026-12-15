@@ -1,6 +1,6 @@
 ---
 id: p02-declare
-status: pending
+status: done
 depends_on: [p01-audit]
 touches:
   - test-levels.toml
@@ -14,7 +14,7 @@ requirements: [R2]
 gate: test -s test-levels.toml && python3 tests/test_levels_parity.py && grep -q '^result: pass$' plans/test-levels/records/audit.md && grep -q '^ids-equal: yes$' plans/test-levels/records/audit.md && grep -q '^validator: ok$' plans/test-levels/records/declare.md && grep -q '^full-level: passed$' plans/test-levels/records/declare.md && grep -q '^ids-equal-to-audit: yes$' plans/test-levels/records/declare.md && grep -Eq '^runner-commit: [0-9a-f]{40}$' plans/test-levels/records/declare.md && python3 scripts/build_indexes.py --check && python3 scripts/plan_preflight.py plans/test-levels && python3 scripts/check_context.py && git diff --check
 claimed_by: ""
 claimed_at: ""
-evidence: ""
+evidence: "Gate command of this file passed on 2026-12-14. Checked head 63dc109: validator ok, full level CHECK PASSED (71.8 s), IDs equal to audit (59). See records/declare.md."
 ---
 
 # Declare the test levels and test them against the workflow
@@ -61,4 +61,8 @@ Worker note (orchestrator): read `RALPH_RUNNER`, `REPOS_ROOT` and `RALPH_WORK` w
 
 ## Resume notes
 
-(none)
+- Work is in commits `c4073e8`, `19185e1`, `595c085`, `63dc109`, plus the final commit of this step. The checked head is `63dc109`.
+- Commands: `levels.py validate` (ok), `audit.py` (pass, twice; the second run is on the final suite), `checkpoint.py check ... --level full` (first run failed on a `ci_only` command in `commands`, second run CHECK PASSED), `suite_ids.py compare` (equal, 59). Details and times are in `records/declare.md`.
+- Regression level declared: three host checks, about 0.4 s in total.
+- Skipped checks: none. The hosted jobs `check` and `controls` did not run, because nothing is pushed.
+- Note: the record `audit.md` was written with the Write tool from the tool output. The `## Notes` section is the same as in p01.
