@@ -24,6 +24,8 @@ Read the list. Open only the plans whose "Read me when" line matches your task.
   Read me when: you adopt the plan preflight checker in this repository.
 * [for-each-plan/plan.md](./for-each-plan/plan.md)
   Read me when: you want to see the format of a plan. (Template only. Copy this folder to start a plan.)
+* [test-levels/plan.md](./test-levels/plan.md)
+  Read me when: you declare the test levels of the pilot target, or you measure the old and the new test schedule on it.
 
 <!-- END GENERATED INDEX -->
 
