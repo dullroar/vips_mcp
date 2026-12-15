@@ -1,6 +1,6 @@
 ---
 id: p04-probe
-status: blocked
+status: pending
 depends_on: [p02-declare]
 touches:
   - plans/test-levels/records/probe.md
@@ -51,4 +51,9 @@ Worker note (orchestrator): read `RALPH_RUNNER`, `REPOS_ROOT` and `RALPH_WORK` w
 
 ## Resume notes
 
-Operator amendment 2: attempt 2 was blocked by two causes. (1) The pilot tools rewrote `test-levels.toml`; the runner has repaired tools now (parent step 14b), which use the declaration as it is. (2) The cross fault was put in `scripts/plan_preflight.py`. That breaks the driver's own preflight (exit 11) before any checkpoint. Put the cross fault in a file that only the regression commands use, for example `scripts/check_links.py`, so that the regression checkpoint is the first check that sees it. Do not change the tool, the declaration or a test.
+Operator amendment 3: attempt 3 was blocked by two causes, both fixed outside this step.
+
+- The exclusive probe added commands to `levels.full.commands`, so the parity test failed. The runner has a repaired probe now (parent step 14c): it reads each check from the evidence records and never changes `test-levels.toml`.
+- The cross fault: no regression command reads `scripts/check_links.py` (the context check runs the pinned library), and a break command that contains a Markdown link puts that link into the fixture plan's own step file, so the link check fails before step 02. The operator verified this cross fault in a scratch run (caught at the regression checkpoint, merge `02-edit` named): `--cross-file docs/prit.md --cross-break "printf '%s(./%s.md)\n' '[probe]' no-such-file-probe >> docs/prit.md"`. Use it. The text must not contain `](`.
+
+Keep the fixture fault of attempt 3 (`--fixture-file tests/fixtures/plan_preflight/clean/steps/s1.md`); it was caught as planned. Do not change the tool, the declaration or a test.
