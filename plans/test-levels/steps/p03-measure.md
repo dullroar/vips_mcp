@@ -1,6 +1,6 @@
 ---
 id: p03-measure
-status: blocked
+status: pending
 depends_on: [p02-declare]
 touches:
   - plans/test-levels/records/measure.md
@@ -47,4 +47,4 @@ Worker note (orchestrator): read `RALPH_RUNNER`, `REPOS_ROOT` and `RALPH_WORK` w
 
 ## Resume notes
 
-Operator amendment: attempt 1 was blocked by a fault in the pilot tools, not in this repository. The tools wrote a fixture plan into each scratch clone without regenerating `plans/AGENTS.md`, and wrote the absolute path of their counter into tracked files. So `check_context.py` failed in every gate and checkpoint of the clones (`FAIL build_indexes.py`, `FAIL scan_secrets.py`). The runner now has the fixed tools. Run the same tool command again. Do not change the tool, the faults or the declaration.
+Operator amendment 2: attempt 2 was blocked because the pilot tools removed or rewrote `test-levels.toml`, and the parity test of this repository failed in every clone. The runner has repaired tools now (parent step 14b): the full arm runs the old runner and never touches the declaration; the new arm uses the declaration as it is. Run the same tool command again. Do not change the tool, the declaration or a test.
