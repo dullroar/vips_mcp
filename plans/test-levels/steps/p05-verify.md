@@ -8,9 +8,9 @@ touches:
 lane: none
 requirements: [R5]
 gate: test -s plans/test-levels/records/verify.md && grep -q '^verdict: fresh$' plans/test-levels/records/verify.md && grep -Eq '^runner-commit: [0-9a-f]{40}$' plans/test-levels/records/verify.md && grep -Eq '^verified-head: [0-9a-f]{40}$' plans/test-levels/records/verify.md && python3 tests/test_levels_parity.py && python3 scripts/build_indexes.py --check && python3 scripts/plan_preflight.py plans/test-levels && python3 scripts/check_context.py && git diff --check
-claimed_by: ""
-claimed_at: ""
-evidence: "Gate passed 2026-12-14: verify.md has verdict fresh, runner-commit 4162044, verified-head aa38718; parity, build_indexes --check, plan_preflight, check_context, git diff --check all ok."
+claimed_by: claude cli-default
+claimed_at: "2026-12-15T05:52:02Z"
+evidence: gate passed 2026-12-15 at tree 8cba4598a773 (driver-verified)
 ---
 
 # Check the child head in a fresh clone with the new runner
