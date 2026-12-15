@@ -1,6 +1,6 @@
 ---
 id: p04-probe
-status: pending
+status: blocked
 depends_on: [p02-declare]
 touches:
   - plans/test-levels/records/probe.md
