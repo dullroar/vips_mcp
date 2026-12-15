@@ -1,6 +1,6 @@
 ---
 id: p03-measure
-status: pending
+status: blocked
 depends_on: [p02-declare]
 touches:
   - plans/test-levels/records/measure.md
