@@ -8,9 +8,9 @@ touches:
 lane: none
 requirements: [R4]
 gate: test -s plans/test-levels/records/probe.md && grep -q '^fixture-fault-caught-at: escalation-before-merge$' plans/test-levels/records/probe.md && grep -q '^cross-fault-caught-at: regression-checkpoint$' plans/test-levels/records/probe.md && grep -q '^exclusive-overlaps: 0$' plans/test-levels/records/probe.md && grep -q '^exclusive-lock-wait-ms: ' plans/test-levels/records/probe.md && grep -q '^exclusive-duration-alone-seconds: ' plans/test-levels/records/probe.md && grep -q '^result: pass$' plans/test-levels/records/probe.md && python3 scripts/build_indexes.py --check && python3 scripts/plan_preflight.py plans/test-levels && python3 scripts/check_context.py && git diff --check
-claimed_by: ""
-claimed_at: ""
-evidence: "Gate command of this step passed on 2026-12-14. Probe result: pass (both faults caught as planned, 0 overlaps). See Resume notes."
+claimed_by: claude cli-default
+claimed_at: "2026-12-15T05:50:11Z"
+evidence: gate passed 2026-12-15 at tree 89f118523f46 (driver-verified)
 ---
 
 # Inject two faults and run two exclusive checks at the same time
