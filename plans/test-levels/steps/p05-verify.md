@@ -1,6 +1,6 @@
 ---
 id: p05-verify
-status: pending
+status: done
 depends_on: [p03-measure, p04-probe]
 touches:
   - plans/test-levels/records/verify.md
@@ -10,7 +10,7 @@ requirements: [R5]
 gate: test -s plans/test-levels/records/verify.md && grep -q '^verdict: fresh$' plans/test-levels/records/verify.md && grep -Eq '^runner-commit: [0-9a-f]{40}$' plans/test-levels/records/verify.md && grep -Eq '^verified-head: [0-9a-f]{40}$' plans/test-levels/records/verify.md && python3 tests/test_levels_parity.py && python3 scripts/build_indexes.py --check && python3 scripts/plan_preflight.py plans/test-levels && python3 scripts/check_context.py && git diff --check
 claimed_by: ""
 claimed_at: ""
-evidence: ""
+evidence: "Gate passed 2026-12-14: verify.md has verdict fresh, runner-commit 4162044, verified-head aa38718; parity, build_indexes --check, plan_preflight, check_context, git diff --check all ok."
 ---
 
 # Check the child head in a fresh clone with the new runner
@@ -57,4 +57,13 @@ Worker note (orchestrator): read `RALPH_RUNNER`, `REPOS_ROOT` and `RALPH_WORK` w
 
 ## Resume notes
 
-(none)
+Work is finished. Evidence:
+
+- Runner commit: `4162044395e9462b2be3dc353fada4c81501f4a9`. It has `lib/levels.py`, `lib/checkpoint.py` and `lib/evidence.py`.
+- Verified head (fresh clone): `aa38718b55131ed47d420a55728e028b865e6b1b`.
+- `levels.py validate`: `levels: ok`.
+- `checkpoint.py check ... --level full`: `CHECK PASSED`, 69.1 s total (Docker suite 68.6 s).
+- `evidence.py status`: `verdict fresh`.
+- Test IDs: passed 59, failed 0, skipped 0, duplicate 0.
+- Gate parts run in the worktree: `tests/test_levels_parity.py` (8 tests OK), `build_indexes.py --check` (clean), `plan_preflight.py plans/test-levels` (0 errors), `check_context.py` (ok).
+- Skipped: hosted CI on the exact head, and `secret_guard.py --range` (CI only). Remaining risk is in `plans/test-levels/records/verify.md`.
