@@ -187,6 +187,25 @@ class FilesystemContractTest(unittest.IsolatedAsyncioTestCase):
         for item in (data["results"][0], data["results"][2]):
             self.assertEqual((item["width"], item["height"]), (30, 23))
 
+    async def test_mcp_22_windows_glob(self):
+        (self.inputs / "inbox/0").mkdir(parents=True)
+        self.image("inbox/0/has spaces.png")
+        for out in ("new", "another/"):
+            result = await mcp.call_tool("thumbnail", {
+                "input_path": "inbox/0/*", "width": 10, "output_file": out,
+            })
+            self.assertEqual(result.structuredContent["status"], "ok", result)
+            self.assertTrue((self.outputs / out / "has spaces.png").is_file())
+        for name in ("CON.txt", "com1.png", "folder/*/foo", "x/../y", "NUL", "x.png[page=2]"):
+            result = await mcp.call_tool("get_info", {"input_path": name})
+            self.assertTrue(result.isError, name)
+        with patch("mcp_tools.boundary.os.link", side_effect=PermissionError(13, "denied")):
+            result = await mcp.call_tool("thumbnail", {
+                "input_path": "inbox/0/has spaces.png", "width": 9, "output_file": "denied.png",
+            })
+        self.assertIn("permissions", result.structuredContent["message"])
+        self.assertFalse((self.outputs / "denied.png").exists())
+
     async def test_batch_count_and_collision_preflight(self):
         (self.inputs / "same.jpg").touch()
         (self.inputs / "same.png").touch()
