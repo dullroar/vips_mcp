@@ -8,7 +8,9 @@ For setup and a batch recipe, see the [README](../README.md). Each example below
 
 ## Shared inputs and limits
 
-- Supply `input_path` and, for image exports, `output_file`. The batch recipe, contact sheet, pyramid, and channel export have their own path fields. Use forward slashes and paths relative to the configured roots. Each path can use up to 512 UTF-8 bytes. The server rejects absolute paths, parent traversal, URI schemes, native filename options, and links that escape a root.
+- Call `list_roots` with no arguments to see available local directories. Use an absolute local path or a path relative to your home directory. Set `input_root` and `output_root` to narrow the directories for one call. These limits apply to all tiles, overlays and generated outputs.
+- `include_hidden`, `allow_hydration` and `allow_appdata_write` default to `false`. See the [README](../README.md) for the local storage policy.
+- Supply `input_path` and, for image exports, `output_file`. The batch recipe, contact sheet, pyramid, and channel export have their own path fields. Each path can use up to 512 UTF-8 bytes. The server rejects parent traversal, URI schemes, native filename options, and links that escape a root.
 - Use `page_index` from 0 to 31, with default 0, for tools that take `input_path`. `extract_page` requires an explicit index. The server selects one page from TIFF, GIF, or WebP. The contact sheet and recipe use the first page. Geometry uses the displayed orientation.
 - The supported inputs are JPEG, PNG, WebP, classic TIFF, and GIF. Transforms use 8-bit grayscale or RGB, with optional alpha. Inspection can report other layouts in supported formats. Each input is limited to 64 MiB, 16,384 pixels per axis, 40 million pixels per selected page, and 32 pages or frames.
 - Use integer pixel dimensions from 1 to 8192 for general size fields. Single-image outputs are limited to 8192 pixels per axis and 40 million pixels. Each job is limited to 512 MiB of scratch space and 256 MiB of published outputs, with at most 128 MiB per output image. The server allows two active jobs, with up to 30 seconds per file and 120 seconds per job.
@@ -17,7 +19,7 @@ For setup and a batch recipe, see the [README](../README.md). Each example below
 
 ## Results, errors, and batch paths
 
-A successful file export returns `status: "ok"`, `output_file`, `mime_type`, `width`, `height`, `bands`, `has_alpha`, and `icc_present`. Paths in results are relative to the configured roots. The server stages each output before publication and checks for existing destinations. Directory exports publish all their files as one unit. They require filesystem support for atomic directory publication.
+A successful file export returns `status: "ok"`, `output_file`, `mime_type`, `width`, `height`, `bands`, `has_alpha`, and `icc_present`. Resolve relative file names against their configured roots. The server stages each output before publication and checks for existing destinations. Directory exports publish all their files as one unit. They require filesystem support for atomic directory publication.
 
 When a tool takes `input_path`, you can use `*` and `?` in its last path component. The server scans one directory and handles matches in lexicographic path order. For a glob, `output_file` or `output_directory` is the parent directory for results. The server uses each source stem for the new filename or child directory. Image exports use the format's first extension, such as `.jpg` or `.tif`. The server creates missing output directories during publication. A glob with no matches returns an error. Batches allow 32 files, 160 million total selected input pixels, and up to 4096 entries in the directory scan.
 
@@ -25,10 +27,34 @@ A batch returns `results` with one entry per matched input, including its `input
 
 | Code | Meaning |
 | --- | --- |
+| `hydration_required` | The exact input is available online only. Set `allow_hydration` to read it within the download limit. |
+| `hydration_limit` | The requested online files exceed the download limit. |
 | `invalid_input` | An argument, path, size, or page selection failed validation. A resource limit can also cause this error. |
 | `unsupported_capability` | The method, media format, pixel layout, or required backend feature is unavailable. |
+| `permission_denied` | Publication preflight found a permission or read-only filesystem error. |
 | `conflict` | An output already exists or multiple inputs would produce the same destination. |
 | `native_failure` | Image processing or file access failed, the job reached its deadline, or the server is at its active job limit. |
+
+## Decoder evidence
+
+- MCP-21. Call `capabilities` with no arguments. Check each synthetic pixel decode.
+  A loader alone does not prove HEVC support. Optional local HEIC preview
+  requires `pillow-heif==1.9.0` in the worker environment and the setting
+  `VIPS_MCP_HEIF_FALLBACK=pillow-heif`. With that setting the worker selects
+  this decoder for HEIC. It uses the oriented primary image only. Check the
+  source depth and lossy intermediate flag. Auxiliary images and unsupported
+  layouts are excluded. HEIC supports only inspection, verification and thumbnails.
+- MCP-22. Use a final-component pattern such as `inbox/0/*` with
+  `thumbnail`. Both `out` and `out/` name a batch destination. Contact sheets
+  require explicit paths. Separate path syntax from literal device filenames.
+- MCP-24. Call `verify_decode` with `input_path` and optional `page_index`.
+  Check `preservation_ok` and all warnings. Status alone does not establish
+  full decode. A selected frame does not verify the other frames. ICC checks
+  cover profile headers. They do not certify color accuracy. A missing final
+  JPEG marker triggers review even if a decoder succeeds.
+  For display only, `recover_preview` accepts JPEG, `width` up to 1024,
+  a new PNG `output_file`, and explicit `acknowledge_partial=true`.
+  Always retain the PARTIAL_PREVIEW_ONLY warning with the source ID.
 
 ## Inspect and transform
 
@@ -39,6 +65,44 @@ Use this when you need dimensions, orientation, or page count before editing. Re
 ```json
 {"name":"get_info","arguments":{"input_path":"photos/z.png"}}
 ```
+
+For both an exact path and a glob, each authorized result includes the native
+`input_root` and the relative `input_path` with forward slashes. Join them once.
+Use the same pair to match results from `review_images`.
+
+### `review_images`
+
+Use MCP-35 to review 1–32 exact paths from different folders in request order.
+Use a separate output directory for each manifest. Do not use globs.
+The default `dry_run=true` checks paths, source sizes, output conflicts and
+thumbnail geometry without publishing. It can read source data. Set
+`dry_run=false` to write PNGs. The server checks each destination again and
+never replaces a file. A preview cannot guarantee that an encode or write will succeed.
+
+```json
+{"name":"review_images","arguments":{"input_paths":["trip/z.jpg","other/z.jpg","trip/z.jpg"],"output_directory":"review","width":320}}
+```
+
+- The server fits the oriented first page inside a square without enlargement.
+  `width` defaults to 256 and accepts 1–1024 pixels. For each success,
+  `source` gives the original image properties. The outer dimensions describe
+  the PNG. Resolve `output_file` against the response's `output_root`.
+- Use the zero-based `index` to identify each occurrence. Repeats count again.
+  The first two names are `review-0001.png` and `review-0002.png`.
+  Check each row for errors. A policy refusal omits the denied path.
+- Each call accepts up to `max_input_pixels` (default 160 million) and
+  `max_input_bytes` (default 268435456). You can reduce either limit.
+  A single source larger than either limit returns an error in place.
+  `reserved_input_bytes` includes snapshots for header checks, even when
+  the image cannot fit in the remaining pixel budget. `input_pixels`
+  counts admitted pages. The shared job and output limits still apply.
+- A partial response can include deferred rows. When `next_index` is an
+  integer, repeat the same request with `start_index` set to that value.
+  Replace the results from that index onward. Stop when `next_index` is null.
+  Start the write pass at index zero after a preview.
+- For a contact sheet, pass the successful PNGs in order with `order="given"`.
+  Use a null slot for each failed occurrence. Keep the sheet's 40 million
+  input pixel limit.
 
 ### `resize_image`
 
@@ -79,6 +143,21 @@ Use this when you need to mirror a scan. Supply `direction` as `horizontal` or `
 ```json
 {"name":"flip_image","arguments":{"input_path":"scans/page.png","output_file":"edited/mirror.png","direction":"horizontal"}}
 ```
+
+### `preflight_publish`
+
+Call `capabilities` for `output_extensions`. MCP-29 crops and contact sheets
+require PNG (`.png`). Test one destination before reading a large source.
+
+```json
+{"name":"preflight_publish","arguments":{"operation":"crop_image","output_file":"edited/crop.png"}}
+```
+
+Use `crop_image` or `create_contact_sheet` for `operation`. The parent directory
+must exist. The server checks for a conflict and tests publication with temporary
+names in that directory. It removes its probes and leaves the requested path
+untouched. A successful result includes `publishable: true` and `extension: ".png"`.
+It cannot reserve the name, predict a lock, or guarantee enough free space.
 
 ### `crop_image`
 
@@ -124,7 +203,19 @@ Use this when the next system requires an untagged image. Returns PNG without th
 
 ### `create_contact_sheet`
 
-Use this when you need to review images in one grid. Supply 1–32 explicit `input_paths` and a PNG `output_file`. First pages go in lexicographic path order. Tiles fit without enlargement on an opaque sRGB sheet. `columns` defaults to 4 (1–8), `tile_width` and `tile_height` to 256 (16–1024), `spacing` to 4 (0–32), and `background` to `white`. The combined input limit is 40 million pixels. A grid beyond the shared output limits fails.
+For an ordered selection, keep one slot per occurrence. Use `null` for a retired
+slot. The server fills that tile with black without opening a source. Optional
+`tile_ids` draw unique numbers from 1 to 99999 at the top left. Supply a null
+ID only for a null input. IDs require tiles at least 48 pixels wide. Labels and
+redactions both require `order: "given"`. Choose PNG thumbnails for HEIC after
+checking decoder support. Direct HEIC input is unsupported for contact sheets.
+
+```json
+{"name":"create_contact_sheet","arguments":{"input_paths":["z.png",null,"a.png"],"order":"given","tile_ids":[12,null,3],"columns":2,"output_file":"selection.png"}}
+```
+
+
+Use this when you need to review images in one grid. Supply 1–32 explicit `input_paths` and a PNG `output_file`. First pages go in lexicographic path order by default. Set `order` to `given` to keep occurrence order. Tiles fit without enlargement on an opaque sRGB sheet. `columns` defaults to 4 (1–8), `tile_width` and `tile_height` to 256 (16–1024), `spacing` to 4 (0–32), and `background` to `white`. The combined input limit is 40 million pixels. A grid beyond the shared output limits fails.
 
 ```json
 {"name":"create_contact_sheet","arguments":{"input_paths":["photos/a.jpg","photos/z.png"],"output_file":"review/sheet.png","columns":2}}

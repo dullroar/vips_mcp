@@ -11,7 +11,12 @@ from test_stdio import with_server
 
 INPUT = {"input_path": "source.png", "output_file": "out.png"}
 SCHEMAS = {
+    "recover_preview": {"width", "acknowledge_partial"},
+    "preflight_publish": {"output_file", "operation"},
+    "list_roots": set(), "capabilities": set(), "verify_decode": {"input_path", "page_index"},
     "get_info": {"input_path", "page_index"},
+    "review_images": {"input_paths", "output_directory", "width", "dry_run", "start_index",
+                      "max_input_pixels", "max_input_bytes"},
     "convert_image": {"output_format", "webp_mode", "profile", "background"},
     "resize_image": {"scale_percent", "fit"},
     "thumbnail": {"width", "height", "mode", "crop", "allow_upscale"},
@@ -23,7 +28,7 @@ SCHEMAS = {
     "convert_color_profile": {"profile"},
     "strip_icc": set(),
     "create_contact_sheet": {"input_paths", "output_file", "columns", "tile_width", "tile_height",
-                             "spacing", "background"},
+                             "spacing", "background", "order", "tile_ids"},
     "compose_overlay": {"overlay_path", "anchor", "inset", "opacity_percent"},
     "flatten_alpha": {"background"},
     "trim_border": {"background", "threshold", "min_width", "min_height"},
@@ -42,16 +47,26 @@ SCHEMAS = {
 class ContractTest(unittest.IsolatedAsyncioTestCase):
     async def test_stdio_discovery_and_rejection(self):
         async def check(session):
-            tools = {tool.name: tool.inputSchema for tool in (await session.list_tools()).tools}
+            catalog = (await session.list_tools()).tools
+            tools = {tool.name: tool.inputSchema for tool in catalog}
+            for tool in catalog:
+                if tool.name in {"crop_image", "create_contact_sheet"}:
+                    self.assertIn(".png", tool.description)
             self.assertEqual(set(tools), set(SCHEMAS))
             for name, fields in SCHEMAS.items():
                 with self.subTest(name=name):
                     common = {"input_path", "output_file", "page_index"}
-                    if name in {"get_info", "prepare_image_batch", "create_contact_sheet",
-                                "image_histogram", "make_image_pyramid", "split_channels"}:
+                    if name in {"list_roots", "preflight_publish", "capabilities", "verify_decode", "get_info", "prepare_image_batch", "create_contact_sheet",
+                                "review_images", "image_histogram", "make_image_pyramid", "split_channels"}:
                         common = set()
+                    if name not in {"list_roots", "capabilities"}:
+                        common.update({"input_root", "output_root", "include_hidden",
+                                       "allow_hydration", "allow_appdata_write"})
                     self.assertEqual(set(tools[name]["properties"]), common | fields)
                     self.assertIs(tools[name]["additionalProperties"], False)
+            roots = await session.call_tool("list_roots", {})
+            self.assertFalse(roots.isError, roots)
+            self.assertIn(work, roots.structuredContent["input_roots"])
             self.assertEqual(
                 tools["convert_image"]["properties"]["output_format"]["enum"],
                 ["jpeg", "png", "webp"],
@@ -78,6 +93,10 @@ class ContractTest(unittest.IsolatedAsyncioTestCase):
             ("resize_image", {**INPUT, "scale_percent": "75"}),
             ("resize_image", {**INPUT, "scale_percent": 75, "fit": {"width": 5, "height": 5}}),
             ("resize_image", {**INPUT, "fit": {"width": 5, "height": 5, "argument": True}}),
+            *(("review_images", {"input_paths": ["a.png"], "output_directory": "out", **fields})
+              for fields in ({"input_paths": ["a.png"] * 33}, {"input_paths": []}, {"start_index": 1},
+                             {"max_input_bytes": 268435457}, {"max_input_pixels": 160000001},
+                             {"max_input_pixels": 0}, {"width": 1025}, {"dry_run": "false"})),
             ("thumbnail", {**INPUT, "width": 8193}),
             ("thumbnail", {**INPUT, "width": 8192, "mode": "fill"}),
             ("thumbnail", {**INPUT, "width": 20, "crop": "attention"}),
@@ -153,7 +172,7 @@ class FilesystemContractTest(unittest.IsolatedAsyncioTestCase):
             ({"input_path": value}, "invalid_input")
             for value in ("", "../outside.png", "/source.png", "https://example.org/a.png",
                           "source.png[page=2]", "a\\source.png", "source.png\0",
-                          str(self.inputs / "source.png"), "é" * 257, "escape.png")
+                          str(self.work / "outside.png"), "é" * 257, "escape.png")
         ]
         cases += [
             ({"input_path": "document.png"}, "unsupported_capability"),
@@ -172,6 +191,94 @@ class FilesystemContractTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((self.outputs / "existing.png").read_bytes(), b"Keep this file.")
         self.assertFalse((self.work / "new.png").exists())
 
+    async def test_scoped_absolute_paths_and_hidden_batch(self):
+        album = self.inputs / "album"
+        exports = self.outputs / "exports"
+        album.mkdir()
+        exports.mkdir()
+        self.image("album/visible.png")
+        self.image("album/.hidden.png")
+        self.image("other.png")
+        options = {"input_root": str(album), "output_root": str(exports)}
+        request = {**options, "input_directory": ".", "output_directory": ".",
+                   "dry_run": False, "recipe": {"output_format": "png"}}
+        response = await mcp.call_tool("prepare_image_batch", request)
+        self.assertFalse(response.isError, response)
+        self.assertEqual([item.name for item in exports.iterdir()], ["visible.png"])
+        absolute = {"input_path": str(album / ".hidden.png")}
+        self.assertTrue((await mcp.call_tool("get_info", absolute)).isError)
+        explicit = await mcp.call_tool("get_info", {**absolute, "include_hidden": True})
+        self.assertFalse(explicit.isError, explicit)
+        with patch("mcp_tools.boundary.invoke_worker") as worker:
+            wrong = str(self.inputs / "other.png")
+            for tool, args in [
+                ("get_info", {"input_path": wrong}),
+                ("get_info", {**absolute, "include_hidden": "true"}),
+                ("compose_overlay", {"input_path": "visible.png", "overlay_path": wrong, "output_file": "o.png"}),
+                ("create_contact_sheet", {"input_paths": ["visible.png", wrong], "output_file": "sheet.png"}),
+                ("resize_image", {"input_path": "visible.png", "scale_percent": 50,
+                                  "output_file": str(self.outputs / "elsewhere.png")}),
+            ]:
+                with self.subTest(tool=tool):
+                    self.assertTrue((await mcp.call_tool(tool, {**options, **args})).isError)
+            worker.assert_not_called()
+        self.assertFalse((await mcp.call_tool("get_info", {"input_path": wrong})).isError)
+
+    async def test_mcp_35_scoped_inspection_and_preflight(self):
+        album = self.inputs / "album"
+        album.mkdir()
+        self.image("album/photo.png")
+        absolute = str(album / "photo.png")
+        for root, path in [(album, "photo.png"), (self.inputs, "album/photo.png")]:
+            args = {"input_root": str(root)}
+            for value in (absolute, path, path.replace("photo", "*")):
+                result = await mcp.call_tool("get_info", {**args, "input_path": value})
+                data = result.structuredContent
+                item = data["results"][0] if "*" in value else data
+                self.assertEqual((item["input_root"], item["input_path"]), (str(root), path))
+        request = {"input_paths": [absolute, "photo.png"], "input_root": str(album),
+                   "output_directory": ".", "dry_run": False}
+        (self.outputs / "review-0001.png").write_bytes(b"keep")
+        with patch("mcp_tools.boundary.invoke_worker") as worker:
+            small = await mcp.call_tool("review_images", {**request, "max_input_bytes": 1})
+            self.assertEqual([r["code"] for r in small.structuredContent["results"]], ["invalid_input"] * 2)
+            worker.assert_not_called()
+        reply = (await mcp.call_tool("review_images", request)).structuredContent
+        first, second = reply["results"]
+        self.assertEqual(first["code"], "conflict")
+        self.assertEqual(second["status"], "ok")
+        self.assertEqual(second["input_root"], str(album))
+        self.assertEqual((self.outputs / "review-0001.png").read_bytes(), b"keep")
+        self.assertEqual(reply["published_bytes"], (self.outputs / "review-0002.png").stat().st_size)
+
+    async def test_mcp_29_publish_preflight(self):
+        args = {"operation": "crop_image", "output_file": "crop.png"}
+        with patch("mcp_tools.boundary.invoke_worker") as worker:
+            result = await mcp.call_tool("preflight_publish", args)
+            self.assertTrue(result.structuredContent["publishable"], result)
+            self.assertEqual(list(self.outputs.iterdir()), [])
+            with patch("mcp_tools.boundary.os.link", side_effect=PermissionError(13, "locked")):
+                locked = await mcp.call_tool("preflight_publish", args)
+            self.assertEqual(locked.structuredContent["code"], "permission_denied")
+            self.assertEqual(list(self.outputs.iterdir()), [])
+            (self.outputs / "crop.png").write_bytes(b"keep")
+            conflict = await mcp.call_tool("preflight_publish", args)
+            self.assertEqual(conflict.structuredContent["code"], "conflict")
+            self.assertEqual((self.outputs / "crop.png").read_bytes(), b"keep")
+            for tool, values in [
+                ("preflight_publish", {"operation": "create_contact_sheet"}),
+                ("create_contact_sheet", {"input_paths": ["a.png"]}),
+                ("crop_image", {"input_path": "a.png", "width": 1, "height": 1, "left": 0, "top": 0}),
+            ]:
+                rejected = await mcp.call_tool(tool, {**values, "output_file": "out.jpg"})
+                self.assertEqual(rejected.structuredContent["code"], "invalid_input")
+                self.assertIn(".png", rejected.structuredContent["message"])
+            (self.inputs / "raw.heic").write_bytes(b"\0\0\0\x20ftypheic")
+            heic = await mcp.call_tool("create_contact_sheet", {
+                "input_paths": ["raw.heic"], "output_file": "sheet.png"})
+            self.assertEqual(heic.structuredContent["code"], "unsupported_capability")
+            worker.assert_not_called()
+
     async def test_batch_orders_one_directory_and_keeps_per_file_errors(self):
         self.image("z.png")
         self.image("a.png")
@@ -186,6 +293,25 @@ class FilesystemContractTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sorted(p.name for p in (self.outputs / "resized").iterdir()), ["a.png", "z.png"])
         for item in (data["results"][0], data["results"][2]):
             self.assertEqual((item["width"], item["height"]), (30, 23))
+
+    async def test_mcp_22_windows_glob(self):
+        (self.inputs / "inbox/0").mkdir(parents=True)
+        self.image("inbox/0/has spaces.png")
+        for out in ("new", "another/"):
+            result = await mcp.call_tool("thumbnail", {
+                "input_path": "inbox/0/*", "width": 10, "output_file": out,
+            })
+            self.assertEqual(result.structuredContent["status"], "ok", result)
+            self.assertTrue((self.outputs / out / "has spaces.png").is_file())
+        for name in ("CON.txt", "com1.png", "folder/*/foo", "x/../y", "NUL", "x.png[page=2]"):
+            result = await mcp.call_tool("get_info", {"input_path": name})
+            self.assertTrue(result.isError, name)
+        with patch("mcp_tools.boundary.os.link", side_effect=PermissionError(13, "denied")):
+            result = await mcp.call_tool("thumbnail", {
+                "input_path": "inbox/0/has spaces.png", "width": 9, "output_file": "denied.png",
+            })
+        self.assertIn("permissions", result.structuredContent["message"])
+        self.assertFalse((self.outputs / "denied.png").exists())
 
     async def test_batch_count_and_collision_preflight(self):
         (self.inputs / "same.jpg").touch()

@@ -8,14 +8,27 @@ from mcp import types
 from mcp.server.fastmcp import FastMCP
 from pydantic import ValidationError
 
-from mcp_tools.boundary import run_job
+import mcp_fs_policy as fs
+from mcp_tools.boundary import policy_error, run_job
 from mcp_tools.contracts import TOOLS, ToolError
+
+
+def schema(name, model):
+    result = model.model_json_schema()
+    if name not in {"capabilities", "list_roots"}:
+        result["properties"].update(fs.properties())
+    return result
+
+
+def dispatch(name, request, options):
+    with fs.scope(**options):
+        return run_job(name, request)
 
 
 class VipsMCP(FastMCP):
     async def list_tools(self) -> list[types.Tool]:
         return [
-            types.Tool(name=name, description=model.__doc__, inputSchema=model.model_json_schema())
+            types.Tool(name=name, description=model.__doc__, inputSchema=schema(name, model))
             for name, model in TOOLS.items()
         ]
 
@@ -24,6 +37,8 @@ class VipsMCP(FastMCP):
             if name not in TOOLS:
                 raise ToolError("unsupported_capability", "This tool is not available.")
             try:
+                arguments = arguments.copy()
+                options = {} if name in {"capabilities", "list_roots"} else fs.pop_options(arguments)
                 request = TOOLS[name].model_validate(arguments)
             except ValidationError as exc:
                 # Field names and values from invalid requests must stay out of responses.
@@ -32,7 +47,9 @@ class VipsMCP(FastMCP):
                 if "extra_forbidden" in kinds:
                     message = "Unknown tool argument."
                 raise ToolError("invalid_input", message) from exc
-            result = await anyio.to_thread.run_sync(run_job, name, request)
+            result = await anyio.to_thread.run_sync(dispatch, name, request, options)
+        except fs.Denied as exc:
+            result = policy_error(exc)
         except ToolError as exc:
             result = exc.response()
         return types.CallToolResult(
