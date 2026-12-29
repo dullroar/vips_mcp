@@ -5,6 +5,8 @@ import errno
 import fnmatch
 import json
 import os
+import re
+import unicodedata
 import stat
 import subprocess
 import sys
@@ -41,6 +43,13 @@ def remaining(deadline):
     return seconds
 
 
+def reserved_component(part):
+    # A basename glob is syntax. Check device names on literal components
+    # and again on each actual directory match before opening it.
+    base = part.split(".")[0].rstrip()
+    return bool(re.fullmatch(r"CON|PRN|AUX|NUL|CONIN[$]|CONOUT[$]|(?:COM|LPT)[0-9¹²³]", base, re.I))
+
+
 def local_path(value, *, pattern=False):
     try:
         size = len(value.encode("utf-8"))
@@ -52,7 +61,7 @@ def local_path(value, *, pattern=False):
         size > 512
         or any(part in {"", ".", ".."} or part.endswith((" ", ".")) for part in parts)
         or any(char in forbidden or ord(char) < 32 or ord(char) == 127 for char in value)
-        or any(Path(part).is_reserved() for part in parts)
+        or any(reserved_component(part) for part in parts)
         or (pattern and any("*" in part or "?" in part for part in parts[:-1]))
     ):
         raise ToolError("invalid_input", "Use a relative local path without native options.")
@@ -127,6 +136,8 @@ def discover(root, path, deadline):
 
 
 def identify(prefix):
+    if prefix[4:8] == b"ftyp" and prefix[8:12] in (b"heic", b"heix", b"hevc", b"hevx"):
+        return "heic"
     if prefix.startswith(b"\x89PNG\r\n\x1a\n"):
         return "png"
     if prefix.startswith(b"\xff\xd8\xff"):
@@ -245,6 +256,8 @@ def publish(staged, path, limit, deadline):
     except OSError as exc:
         if exc.errno in {errno.ELOOP, errno.ENOTDIR}:
             raise ToolError("invalid_input", "The output directory is invalid.") from exc
+        if exc.errno in {errno.EACCES, errno.EPERM}:
+            raise ToolError("native_failure", "Publication denied by destination permissions.") from exc
         raise ToolError("native_failure", "The output could not be published.") from exc
 
 
@@ -322,6 +335,7 @@ def invoke_worker(scratch, payload, deadline):
         PYTHONDONTWRITEBYTECODE="1",
     )
     try:
+        payload["heif_fallback"] = os.environ.get("VIPS_MCP_HEIF_FALLBACK") == "pillow-heif"
         subprocess.run(
             [sys.executable, "-m", "mcp_tools.worker", str(scratch)],
             input=json.dumps(payload).encode(), stdout=subprocess.DEVNULL,
@@ -335,7 +349,9 @@ def invoke_worker(scratch, payload, deadline):
         return json.loads(data)
     except subprocess.TimeoutExpired as exc:
         raise ToolError("native_failure", "The image job reached its deadline.") from exc
-    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+    except subprocess.CalledProcessError as exc:
+        raise ToolError("native_failure", "The decoder worker exited unsuccessfully.") from exc
+    except (OSError, ValueError) as exc:
         raise ToolError("native_failure", "The image worker did not complete.") from exc
 
 
@@ -426,7 +442,7 @@ def destinations(request, inputs, batch, output_root):
         output_directory(output_root, relative)
         codec = None
     elif isinstance(request, (ImageOutput, ContactSheet)):
-        relative = local_path(request.output_file)
+        relative = local_path(request.output_file.removesuffix("/") if batch else request.output_file)
         codec = "tiff" if isinstance(request, TiledTiff) else getattr(request, "output_format", "png")
     else:
         return [None] * len(inputs)
@@ -436,7 +452,7 @@ def destinations(request, inputs, batch, output_root):
             raise ToolError("invalid_input", "The output extension does not match the output format.")
         return [relative]
     outputs = [relative / (source.stem + extensions[0]) for source in inputs]
-    names = {os.path.normcase(os.fspath(path)) for path in outputs}
+    names = {unicodedata.normalize("NFC", path.as_posix()).casefold() for path in outputs}
     if len(names) != len(outputs):
         raise ToolError("conflict", "Multiple inputs have the same output name.")
     return outputs
@@ -454,6 +470,13 @@ def run_job(name, request):
             )
         except (OSError, RuntimeError) as exc:
             raise ToolError("native_failure", "The configured roots cannot be resolved.") from exc
+        if name == "capabilities":
+            with tempfile.TemporaryDirectory(prefix="vips-probe-") as work:
+                result = invoke_worker(Path(work), {"operation": name}, min(deadline, time.monotonic() + FILE_SECONDS))
+                result.update(input_roots=["default"], output_roots=["default"],
+                              limits={"files": MAX_BATCH_FILES, "entries": MAX_DIRECTORY_ENTRIES,
+                                      "file_bytes": MAX_SOURCE_BYTES, "batch_pixels": MAX_BATCH_PIXELS})
+                return result
         recipe = isinstance(request, PrepareBatch)
         if recipe:
             path = directory_path(request.input_directory)

@@ -30,6 +30,27 @@ A batch returns `results` with one entry per matched input, including its `input
 | `conflict` | An output already exists or multiple inputs would produce the same destination. |
 | `native_failure` | Image processing or file access failed, the job reached its deadline, or the server is at its active job limit. |
 
+## Decoder evidence
+
+- MCP-21. Call `capabilities` with no arguments. Check each synthetic pixel decode.
+  A loader alone does not prove HEVC support. Optional local HEIC preview
+  requires `pillow-heif==1.9.0` in the worker environment and the setting
+  `VIPS_MCP_HEIF_FALLBACK=pillow-heif`. With that setting the worker selects
+  this decoder for HEIC. It uses the oriented primary image only. Check the
+  source depth and lossy intermediate flag. Auxiliary images and unsupported
+  layouts are excluded. HEIC supports only inspection, verification and thumbnails.
+- MCP-22. Use a final-component pattern such as `inbox/0/*` with
+  `thumbnail`. Both `out` and `out/` name a batch destination. Contact sheets
+  require explicit paths. Separate path syntax from literal device filenames.
+- MCP-24. Call `verify_decode` with `input_path` and optional `page_index`.
+  Check `preservation_ok` and all warnings. Status alone does not establish
+  full decode. A selected frame does not verify the other frames. ICC checks
+  cover profile headers. They do not certify color accuracy. A missing final
+  JPEG marker triggers review even if a decoder succeeds.
+  For display only, `recover_preview` accepts JPEG, `width` up to 1024,
+  a new PNG `output_file`, and explicit `acknowledge_partial=true`.
+  Always retain the PARTIAL_PREVIEW_ONLY warning with the source ID.
+
 ## Inspect and transform
 
 ### `get_info`
