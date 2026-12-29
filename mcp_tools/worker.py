@@ -8,11 +8,14 @@ from pathlib import Path
 
 import pyvips
 
+from . import decode
+
 from .contracts import MAX_PIXELS, MIME_TYPES, ToolError
 
 MAX_AXIS = 16_384
 MAX_OUTPUT_AXIS = 8192
 LOADERS = {
+    "heic": "heifload",
     "jpeg": "jpegload",
     "png": "pngload",
     "webp": "webpload",
@@ -514,13 +517,14 @@ def make_pyramid(image, scratch, request, byte_limit, file_byte_limit):
     }
 
 
-def select_page(source, codec, page):
+def select_page(source, codec, page, *, facts_only=False):
     first = load(source, codec)
     pages = metadata(first, "n-pages", 1)
     if not 1 <= pages <= 32 or page >= pages:
         raise ToolError("invalid_input", "The source page count or selected page is out of range.")
     image = load(source, codec, page) if page else first
-    check_dimensions(image.width, image.height, MAX_AXIS)
+    if not facts_only:
+        check_dimensions(image.width, image.height, MAX_AXIS)
     orientation = metadata(image, "orientation", 1)
     if orientation not in range(1, 9):
         raise ToolError("invalid_input", "The stored orientation is invalid.")
@@ -554,6 +558,8 @@ def export(operation, image, source, codec, scratch, payload, pages):
 
 def execute(scratch, payload):
     operation = payload["operation"]
+    if operation == "capabilities":
+        return decode.probe(scratch, payload["heif_fallback"])
     codec = payload["codec"]
     source = scratch / f"source.{codec}"
     request = payload["request"]
@@ -565,7 +571,26 @@ def execute(scratch, payload):
             info = save(image, scratch / "output", "png", request, payload["byte_limit"])
             return {"status": "ok", **info, "input_pixels": pixels}
         page = request["page_index"]
-        image, orientation, pages = select_page(source, codec, page)
+        decoder = {}
+        if codec == "heic" and (page or operation not in {"get_info", "thumbnail", "verify_decode"}):
+            raise ToolError("unsupported_capability", "Use primary image inspection or thumbnail.")
+        if operation == "recover_preview":
+            if codec != "jpeg":
+                raise ToolError("unsupported_capability", "Recovery supports only JPEG.")
+            image = pyvips.Image.jpegload(str(source), fail_on="none")
+            check_dimensions(image.width, image.height, MAX_AXIS)
+            orientation, pages = metadata(image, "orientation", 1), 1
+        elif codec == "heic" and payload.get("heif_fallback"):
+            image, decoder = decode.heif_primary(source)
+            orientation, pages = 1, 1
+        else:
+            image, orientation, pages = select_page(source, codec, page, facts_only=operation == "verify_decode")
+            if operation == "verify_decode" and (
+                max(image.width, image.height) > MAX_AXIS or image.width * image.height > MAX_PIXELS
+            ):
+                return {"status": "ok", "header": "ok", "full_decode": False, "preservation_ok": False,
+                        "truncated": None, "profile": "unchecked", "recovery": "none",
+                        "warnings": ["oversized"], **source_info(image, codec, orientation, page, pages)}
         selected_pixels = image.width * image.height
         if operation == "compose_overlay":
             overlay, _, _ = select_page(scratch / "overlay.png", "png", 0)
@@ -574,8 +599,16 @@ def execute(scratch, payload):
         if selected_pixels > payload["pixel_limit"]:
             raise ToolError("invalid_input", "The batch exceeds its decoded pixel limit.")
         pixels = selected_pixels
-        if operation == "get_info":
-            info = source_info(image, codec, orientation, page, pages)
+        if operation == "recover_preview":
+            check_layout(image)
+            preview = image.autorot().thumbnail_image(request["width"], height=request["width"],
+                                                      size="down", no_rotate=True)
+            info = save(preview, scratch / "output", "png", request, payload["byte_limit"])
+            info.update(warnings=["PARTIAL_PREVIEW_ONLY"], preservation_ok=False, recovery="tolerant")
+        elif operation in {"get_info", "verify_decode"}:
+            info = {**source_info(image, codec, orientation, page, pages), **decoder}
+            if operation == "verify_decode":
+                info = decode.verify(image, codec, source, info, check_profile, layout_supported)
         else:
             check_layout(image, preserve_invalid_profile=operation == "strip_icc")
             image = image.autorot()
@@ -589,10 +622,14 @@ def execute(scratch, payload):
                 info = make_pyramid(image, scratch, request, payload["byte_limit"], payload["file_byte_limit"])
             else:
                 info = export(operation, image, source, codec, scratch, payload, pages)
-        return {"status": "ok", **info, "input_pixels": pixels}
+        return {"status": "ok", **info, **decoder, "input_pixels": pixels}
     except ToolError as exc:
         return {**exc.response(), "input_pixels": pixels}
     except (OSError, pyvips.Error, zipfile.BadZipFile):
+        if operation == "verify_decode":
+            return {"status": "error", "code": "native_failure", "header": "failed",
+                    "full_decode": False, "preservation_ok": False, "profile": "unchecked",
+                    "recovery": "none", "truncated": None, "warnings": ["unreadable_header"]}
         return {
             **ToolError("native_failure", "libvips could not process this image.").response(),
             "input_pixels": pixels,

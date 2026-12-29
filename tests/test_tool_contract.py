@@ -11,6 +11,8 @@ from test_stdio import with_server
 
 INPUT = {"input_path": "source.png", "output_file": "out.png"}
 SCHEMAS = {
+    "recover_preview": {"width", "acknowledge_partial"},
+    "capabilities": set(), "verify_decode": {"input_path", "page_index"},
     "get_info": {"input_path", "page_index"},
     "convert_image": {"output_format", "webp_mode", "profile", "background"},
     "resize_image": {"scale_percent", "fit"},
@@ -47,7 +49,7 @@ class ContractTest(unittest.IsolatedAsyncioTestCase):
             for name, fields in SCHEMAS.items():
                 with self.subTest(name=name):
                     common = {"input_path", "output_file", "page_index"}
-                    if name in {"get_info", "prepare_image_batch", "create_contact_sheet",
+                    if name in {"capabilities", "verify_decode", "get_info", "prepare_image_batch", "create_contact_sheet",
                                 "image_histogram", "make_image_pyramid", "split_channels"}:
                         common = set()
                     self.assertEqual(set(tools[name]["properties"]), common | fields)

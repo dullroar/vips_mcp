@@ -136,6 +136,8 @@ def discover(root, path, deadline):
 
 
 def identify(prefix):
+    if prefix[4:8] == b"ftyp" and prefix[8:12] in (b"heic", b"heix", b"hevc", b"hevx"):
+        return "heic"
     if prefix.startswith(b"\x89PNG\r\n\x1a\n"):
         return "png"
     if prefix.startswith(b"\xff\xd8\xff"):
@@ -333,6 +335,7 @@ def invoke_worker(scratch, payload, deadline):
         PYTHONDONTWRITEBYTECODE="1",
     )
     try:
+        payload["heif_fallback"] = os.environ.get("VIPS_MCP_HEIF_FALLBACK") == "pillow-heif"
         subprocess.run(
             [sys.executable, "-m", "mcp_tools.worker", str(scratch)],
             input=json.dumps(payload).encode(), stdout=subprocess.DEVNULL,
@@ -467,6 +470,13 @@ def run_job(name, request):
             )
         except (OSError, RuntimeError) as exc:
             raise ToolError("native_failure", "The configured roots cannot be resolved.") from exc
+        if name == "capabilities":
+            with tempfile.TemporaryDirectory(prefix="vips-probe-") as work:
+                result = invoke_worker(Path(work), {"operation": name}, min(deadline, time.monotonic() + FILE_SECONDS))
+                result.update(input_roots=["default"], output_roots=["default"],
+                              limits={"files": MAX_BATCH_FILES, "entries": MAX_DIRECTORY_ENTRIES,
+                                      "file_bytes": MAX_SOURCE_BYTES, "batch_pixels": MAX_BATCH_PIXELS})
+                return result
         recipe = isinstance(request, PrepareBatch)
         if recipe:
             path = directory_path(request.input_directory)

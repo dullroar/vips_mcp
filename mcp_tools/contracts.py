@@ -313,7 +313,25 @@ class TiledTiff(ImageOutput):
         return value
 
 
+class Capabilities(StrictModel):
+    """Probe installed decoders with small synthetic fixtures."""
+
+
+class Recovery(ImageOutput):
+    """Request a display-only tolerant JPEG preview. Never use for preservation."""
+
+    acknowledge_partial: Literal[True]
+    width: Annotated[int, Field(ge=1, le=1024)]
+
+
+class Verify(ImageInput):
+    """Force full decode of the selected page. Treat warnings as preservation failures."""
+
+
 TOOLS = {
+    "recover_preview": Recovery,
+    "capabilities": Capabilities,
+    "verify_decode": Verify,
     "get_info": Info,
     "convert_image": Convert,
     "resize_image": Resize,
@@ -341,6 +359,7 @@ TOOLS = {
 }
 
 MIME_TYPES = {
+    "heic": "image/heic",
     "jpeg": "image/jpeg",
     "png": "image/png",
     "webp": "image/webp",
