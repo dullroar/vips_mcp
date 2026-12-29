@@ -5,6 +5,9 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 MAX_PIXELS = 40_000_000
+MAX_BATCH_PIXELS = 160_000_000
+MAX_BATCH_FILES = 32
+MAX_REVIEW_BYTES = 256 * 1024**2
 PathValue = Annotated[str, Field(min_length=1, max_length=512)]
 Axis = Annotated[int, Field(ge=1, le=8192)]
 PageIndex = Annotated[int, Field(ge=0, le=31)]
@@ -159,6 +162,24 @@ class PrepareBatch(StrictModel):
     output_directory: PathValue
     dry_run: bool = False
     recipe: BatchRecipe
+
+
+class ReviewImages(StrictModel):
+    """Inspect 1–32 exact paths in order. Preview PNG thumbnails or set dry_run=false. Resume at next_index."""
+
+    input_paths: Annotated[list[PathValue], Field(min_length=1, max_length=MAX_BATCH_FILES)]
+    output_directory: PathValue
+    width: Annotated[int, Field(ge=1, le=1024)] = 256
+    dry_run: bool = True
+    start_index: Annotated[int, Field(ge=0, lt=MAX_BATCH_FILES)] = 0
+    max_input_pixels: Annotated[int, Field(ge=1, le=MAX_BATCH_PIXELS)] = MAX_BATCH_PIXELS
+    max_input_bytes: Annotated[int, Field(ge=1, le=MAX_REVIEW_BYTES)] = MAX_REVIEW_BYTES
+
+    @model_validator(mode="after")
+    def check_start(self):
+        if self.start_index >= len(self.input_paths):
+            raise ValueError("Start at an occurrence in the manifest.")
+        return self
 
 
 class StripProfile(ImageOutput):
@@ -360,6 +381,7 @@ TOOLS = {
     "preflight_publish": PreflightPublish,
     "verify_decode": Verify,
     "get_info": Info,
+    "review_images": ReviewImages,
     "convert_image": Convert,
     "resize_image": Resize,
     "thumbnail": Thumbnail,

@@ -15,6 +15,8 @@ SCHEMAS = {
     "preflight_publish": {"output_file", "operation"},
     "list_roots": set(), "capabilities": set(), "verify_decode": {"input_path", "page_index"},
     "get_info": {"input_path", "page_index"},
+    "review_images": {"input_paths", "output_directory", "width", "dry_run", "start_index",
+                      "max_input_pixels", "max_input_bytes"},
     "convert_image": {"output_format", "webp_mode", "profile", "background"},
     "resize_image": {"scale_percent", "fit"},
     "thumbnail": {"width", "height", "mode", "crop", "allow_upscale"},
@@ -55,7 +57,7 @@ class ContractTest(unittest.IsolatedAsyncioTestCase):
                 with self.subTest(name=name):
                     common = {"input_path", "output_file", "page_index"}
                     if name in {"list_roots", "preflight_publish", "capabilities", "verify_decode", "get_info", "prepare_image_batch", "create_contact_sheet",
-                                "image_histogram", "make_image_pyramid", "split_channels"}:
+                                "review_images", "image_histogram", "make_image_pyramid", "split_channels"}:
                         common = set()
                     if name not in {"list_roots", "capabilities"}:
                         common.update({"input_root", "output_root", "include_hidden",
@@ -91,6 +93,10 @@ class ContractTest(unittest.IsolatedAsyncioTestCase):
             ("resize_image", {**INPUT, "scale_percent": "75"}),
             ("resize_image", {**INPUT, "scale_percent": 75, "fit": {"width": 5, "height": 5}}),
             ("resize_image", {**INPUT, "fit": {"width": 5, "height": 5, "argument": True}}),
+            *(("review_images", {"input_paths": ["a.png"], "output_directory": "out", **fields})
+              for fields in ({"input_paths": ["a.png"] * 33}, {"input_paths": []}, {"start_index": 1},
+                             {"max_input_bytes": 268435457}, {"max_input_pixels": 160000001},
+                             {"max_input_pixels": 0}, {"width": 1025}, {"dry_run": "false"})),
             ("thumbnail", {**INPUT, "width": 8193}),
             ("thumbnail", {**INPUT, "width": 8192, "mode": "fill"}),
             ("thumbnail", {**INPUT, "width": 20, "crop": "attention"}),
@@ -217,6 +223,33 @@ class FilesystemContractTest(unittest.IsolatedAsyncioTestCase):
                     self.assertTrue((await mcp.call_tool(tool, {**options, **args})).isError)
             worker.assert_not_called()
         self.assertFalse((await mcp.call_tool("get_info", {"input_path": wrong})).isError)
+
+    async def test_mcp_35_scoped_inspection_and_preflight(self):
+        album = self.inputs / "album"
+        album.mkdir()
+        self.image("album/photo.png")
+        absolute = str(album / "photo.png")
+        for root, path in [(album, "photo.png"), (self.inputs, "album/photo.png")]:
+            args = {"input_root": str(root)}
+            for value in (absolute, path, path.replace("photo", "*")):
+                result = await mcp.call_tool("get_info", {**args, "input_path": value})
+                data = result.structuredContent
+                item = data["results"][0] if "*" in value else data
+                self.assertEqual((item["input_root"], item["input_path"]), (str(root), path))
+        request = {"input_paths": [absolute, "photo.png"], "input_root": str(album),
+                   "output_directory": ".", "dry_run": False}
+        (self.outputs / "review-0001.png").write_bytes(b"keep")
+        with patch("mcp_tools.boundary.invoke_worker") as worker:
+            small = await mcp.call_tool("review_images", {**request, "max_input_bytes": 1})
+            self.assertEqual([r["code"] for r in small.structuredContent["results"]], ["invalid_input"] * 2)
+            worker.assert_not_called()
+        reply = (await mcp.call_tool("review_images", request)).structuredContent
+        first, second = reply["results"]
+        self.assertEqual(first["code"], "conflict")
+        self.assertEqual(second["status"], "ok")
+        self.assertEqual(second["input_root"], str(album))
+        self.assertEqual((self.outputs / "review-0001.png").read_bytes(), b"keep")
+        self.assertEqual(reply["published_bytes"], (self.outputs / "review-0002.png").stat().st_size)
 
     async def test_mcp_29_publish_preflight(self):
         args = {"operation": "crop_image", "output_file": "crop.png"}

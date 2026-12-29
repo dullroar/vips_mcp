@@ -50,7 +50,14 @@ def probe(scratch, configured):
             "color": "inspect ICC before conversion", "max_pixels": MAX_PIXELS}
 
 
-def heif_primary(source):
+def check_pixel_budget(pixels, remaining, maximum):
+    if pixels > maximum:
+        raise ToolError("invalid_input", "The batch exceeds its decoded pixel limit.")
+    if pixels > remaining:
+        raise ToolError("chunk_full", "Continue in a new chunk.")
+
+
+def heif_primary(source, remaining=MAX_PIXELS, maximum=MAX_PIXELS):
     try:
         import pillow_heif
     except (ImportError, OSError) as exc:
@@ -60,6 +67,7 @@ def heif_primary(source):
         w, h = container.size
         if not 1 <= len(container) <= 32 or min(w, h) < 1 or max(w, h) > 16384 or w*h > MAX_PIXELS:
             raise ToolError("invalid_input", "HEIC exceeds layout limits.")
+        check_pixel_budget(w * h, remaining, maximum)
         if container.mode not in ("RGB", "RGBA"):
             raise ToolError("unsupported_capability", "Unsupported HEIC layout.")
         pil = container.to_pillow()

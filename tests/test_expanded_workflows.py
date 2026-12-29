@@ -47,6 +47,75 @@ class ExpandedWorkflowsTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(data["status"], "ok")
         return data
 
+    async def test_mcp_35_sparse_review(self):
+        for folder, color in (("z", [255, 0, 0]), ("a", [0, 0, 255])):
+            (self.root / folder).mkdir()
+            self.constant(folder + "/same.png", color, 120, 60)
+        self.constant(".hidden.png", [30], 48, 32)
+        (self.root / "bad.png").write_bytes(b"invalid")
+        paths = ["z/same.png", "missing.png", ".hidden.png", "a/same.png",
+                 "../escape.png", "bad.png", "z/same.png"]
+        request = dict(input_paths=paths, output_directory="review", width=48)
+
+        async def check(session):
+            for dry in (True, False):
+                result = await session.call_tool("review_images", {**request, **({} if dry else {"dry_run": False})})
+                data = result.structuredContent
+                self.assertEqual((data["status"], data["dry_run"], data["next_index"]), ("partial", dry, None))
+                rows = data["results"]
+                self.assertEqual([r["index"] for r in rows], list(range(len(paths))))
+                self.assertEqual([r.get("code", r["status"]) for r in rows],
+                                 ["ok", "invalid_input", "invalid_input", "ok", "invalid_input",
+                                  "unsupported_capability", "ok"])
+                self.assertNotIn(".hidden", str(data))
+                self.assertNotIn("escape", str(data))
+                self.assertEqual((self.root / "review").exists(), not dry)
+                for i in (0, 3, 6):
+                    row = rows[i]
+                    self.assertEqual((row["input_root"], row["input_path"]), (str(self.root), paths[i]))
+                    self.assertEqual(row["output_file"], f"review/review-{i + 1:04}.png")
+                    self.assertEqual((row["source"]["width"], row["source"]["height"]), (120, 60))
+                    self.assertEqual((row["width"], row["height"]), (48, 24))
+                    if not dry:
+                        image = self.open(row["output_file"])
+                        self.assertEqual((image.width, image.height), (48, 24))
+                        self.assertEqual(image.getpoint(20, 12), [0, 0, 255] if i == 3 else [255, 0, 0])
+            self.assertEqual(len(list((self.root / "review").iterdir())), 3)
+            await self.call(session, "create_contact_sheet", order="given", columns=3,
+                            input_paths=[r.get("output_file") for r in rows], output_file="sheet.png",
+                            tile_width=48, tile_height=24, spacing=0)
+            self.assertEqual(self.sample("sheet.png", 24, 12), [255, 0, 0])
+            self.assertEqual(self.sample("sheet.png", 72, 12), [0, 0, 0])
+            self.assertEqual(self.sample("sheet.png", 24, 36), [0, 0, 255])
+            self.assertEqual(self.sample("sheet.png", 24, 60), [255, 0, 0])
+
+        await self.check_server(check)
+
+    async def test_mcp_35_chunk_resume(self):
+        self.constant("photo.png", [90, 30, 40], 120, 60)
+        size = (self.root / "photo.png").stat().st_size
+
+        async def check(session):
+            for key, limit in [("max_input_pixels", 7200), ("max_input_bytes", size)]:
+                args = {"input_paths": ["photo.png"] * 2, "output_directory": key,
+                        key: limit, "dry_run": False}
+                first = (await session.call_tool("review_images", args)).structuredContent
+                self.assertEqual(first["next_index"], 1)
+                self.assertEqual([r["status"] for r in first["results"]], ["ok", "deferred"])
+                self.assertEqual(first["input_pixels"], 7200)
+                self.assertLessEqual(first["reserved_input_bytes"], args.get("max_input_bytes", 268435456))
+                self.assertFalse((self.root / key / "review-0002.png").exists())
+                second = await self.call(session, "review_images", start_index=first["next_index"], **args)
+                self.assertIsNone(second["next_index"])
+                self.assertEqual([r["index"] for r in second["results"]], [1])
+                self.assertTrue((self.root / key / "review-0002.png").exists())
+            too_big = await session.call_tool("review_images", {
+                "input_paths": ["photo.png"], "output_directory": "small", "max_input_pixels": 7199})
+            self.assertIsNone(too_big.structuredContent["next_index"])
+            self.assertEqual(too_big.structuredContent["results"][0]["code"], "invalid_input")
+
+        await self.check_server(check)
+
     async def test_mcp_29_numbered_selection(self):
         self.constant("z.png", [30, 70, 80], 48, 32)
         self.constant("a.png", [240, 10, 10], 48, 32)
