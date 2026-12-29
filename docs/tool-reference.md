@@ -72,6 +72,14 @@ Use the same pair to match results from `review_images`.
 
 ### `review_images`
 
+The first accepted HEIC file triggers one synthetic decoder check per call.
+`heic_decoder` reports native and configured fallback results and the selected
+decoder. It is null if no HEIC reached this check. An authorized HEIC row
+includes the SHA-256 of the bytes read. Check `reason` for `decoder_unavailable`,
+`unsupported_profile`, `corrupt_source` or `decode_failed` (cause uncertain).
+A prior preview requires a separate host check of the occurrence and both
+digests. Never use one to bypass a denial or limit.
+
 Use MCP-35 to review 1–32 exact paths from different folders in request order.
 Use a separate output directory for each manifest. Do not use globs.
 The default `dry_run=true` checks paths, source sizes, output conflicts and

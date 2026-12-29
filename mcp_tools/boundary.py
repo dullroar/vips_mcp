@@ -3,6 +3,7 @@
 import ctypes
 import errno
 import fnmatch
+import hashlib
 import json
 import os
 import re
@@ -394,7 +395,7 @@ def invoke_worker(scratch, payload, deadline):
         PYTHONDONTWRITEBYTECODE="1",
     )
     try:
-        payload["heif_fallback"] = os.environ.get("VIPS_MCP_HEIF_FALLBACK") == "pillow-heif"
+        payload.setdefault("heif_fallback", os.environ.get("VIPS_MCP_HEIF_FALLBACK") == "pillow-heif")
         subprocess.run(
             [sys.executable, "-m", "mcp_tools.worker", str(scratch)],
             input=json.dumps(payload).encode(), stdout=subprocess.DEVNULL,
@@ -414,8 +415,21 @@ def invoke_worker(scratch, payload, deadline):
         raise ToolError("native_failure", "The image worker did not complete.") from exc
 
 
+def review_decoder(state, deadline):
+    """Probe a synthetic primary once, after an authorized HEIC snapshot."""
+    if not state:
+        with tempfile.TemporaryDirectory(prefix="vips-probe-") as work:
+            caps = invoke_worker(Path(work), {"operation": "capabilities"}, deadline)
+        native = caps["formats"]["heic"] == "decoded"
+        fallback = caps["heic_fallback"]
+        selected = "pillow-heif" if fallback["decoded"] else "libvips" if native else None
+        state.update(native=native, fallback_configured=fallback["configured"],
+                     fallback_decoded=fallback["decoded"], selected=selected)
+    return state["selected"]
+
+
 def run_file(name, request, roots, source, destination, deadline, pixels_left, bytes_left,
-             *, input_budget=MAX_SCRATCH_BYTES):
+             *, input_budget=MAX_SCRATCH_BYTES, heic=None):
     input_root, output_root = roots
     path = output_path(output_root, destination) if destination is not None else None
     dry_run = isinstance(request, (PrepareBatch, ReviewImages)) and request.dry_run
@@ -455,9 +469,24 @@ def run_file(name, request, roots, source, destination, deadline, pixels_left, b
                 overlay_root, overlay = locate(request.overlay_path)
                 sources["overlay"] = snapshot(overlay_root, overlay, scratch, 0, deadline,
                                               stem="overlay", allowed={"png"})
+        decoder = {}
+        evidence = {}
+        if heic is not None and sources.get("source") == "heic":
+            selected = review_decoder(heic, deadline)
+            with (scratch / "source.heic").open("rb") as stream:
+                sha = hashlib.sha256()
+                while chunk := stream.read(MIB):
+                    remaining(deadline)
+                    sha.update(chunk)
+            evidence = {"source_sha256": sha.hexdigest(), "decoder": selected}
+            if not selected:
+                problem = ToolError("unsupported_capability", "Enable a tested HEIC decoder or use a verified prior preview.")
+                return {**problem.response(), **evidence, "reason": "decoder_unavailable"}, 0, 0
+            decoder["heif_fallback"] = selected == "pillow-heif"
         result = invoke_worker(
             scratch,
             {
+                **decoder,
                 "operation": name,
                 "request": options,
                 "dry_run": dry_run,
@@ -469,6 +498,7 @@ def run_file(name, request, roots, source, destination, deadline, pixels_left, b
             },
             deadline,
         )
+        result.update(evidence)
         pixels = result.pop("input_pixels", 0)
         if result["status"] != "ok" or path is None:
             return result, pixels, 0
@@ -541,6 +571,7 @@ def review_images(request, deadline):
     output_directory(out_root, folder)
     rows = []
     pending = []
+    heic = {}
     for index in range(request.start_index, len(request.input_paths)):
         destination = folder / f"review-{index + 1:04}.png"
         row = {"index": index, "status": "deferred"}
@@ -578,7 +609,7 @@ def review_images(request, deadline):
             result, pixels, size = run_file(
                 "review_images", request, (root, out_root), source, destination,
                 min(deadline, time.monotonic() + FILE_SECONDS), pixels_left, output_left,
-                input_budget=row["input_bytes"],
+                input_budget=row["input_bytes"], heic=heic,
             )
             if result["status"] == "deferred":
                 next_index = row["index"]
@@ -595,6 +626,7 @@ def review_images(request, deadline):
     return {
         "status": "ok" if all(row["status"] == "ok" for row in rows) else "partial",
         "dry_run": request.dry_run, "output_root": str(out_root), "results": rows,
+        "heic_decoder": heic or None,
         "next_index": next_index, "input_pixels": request.max_input_pixels - pixels_left,
         "reserved_input_bytes": request.max_input_bytes - input_left,
         "published_bytes": MAX_BATCH_BYTES - output_left,
