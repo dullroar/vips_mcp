@@ -89,3 +89,55 @@ class Integrity(unittest.IsolatedAsyncioTestCase):
             else:
                 self.assertTrue(result.is_error)
                 self.assertFalse((Path(tmp) / "out.png").exists())
+
+
+class SparseReview(unittest.IsolatedAsyncioTestCase):
+    async def test_heic_probe_once_and_denials(self):
+        import hashlib
+        from mcp_tools import boundary, worker
+
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+            os.environ, VIPS_MCP_INPUT_ROOT=tmp, VIPS_MCP_OUTPUT_ROOT=tmp,
+        ):
+            root = Path(tmp)
+            (root / "same.heic").write_bytes(HEIC)
+            (root / ".denied.heic").write_bytes(HEIC)
+            pyvips.Image.black(40, 20, bands=3).jpegsave(str(root / "same.jpg"))
+            request = dict(input_paths=["same.heic", "same.jpg", "same.heic", ".denied.heic"],
+                           output_directory="review", dry_run=False)
+            real = boundary.invoke_worker
+            probes = []
+
+            def missing(scratch, payload, deadline):
+                if payload["operation"] == "capabilities":
+                    probes.append(1)
+                    return {"formats": {"heic": "decode_unavailable"},
+                            "heic_fallback": {"configured": False, "decoded": False}}
+                return real(scratch, payload, deadline)
+
+            with patch.object(boundary, "invoke_worker", side_effect=missing):
+                report = (await mcp.call_tool("review_images", request)).structured_content
+            self.assertEqual(probes, [1])
+            self.assertIsNone(report["heic_decoder"]["selected"])
+            a, jpeg, b, denied = report["results"]
+            self.assertEqual(jpeg["status"], "ok")
+            self.assertEqual([a["index"], b["index"]], [0, 2])
+            for row in (a, b):
+                self.assertEqual(row["reason"], "decoder_unavailable")
+                self.assertEqual(row["source_sha256"], hashlib.sha256(HEIC).hexdigest())
+            self.assertNotIn("source_sha256", denied)
+            self.assertNotIn("reason", denied)
+            self.assertEqual(denied["status"], "error")
+            self.assertEqual(worker.heic_problem(ValueError("unsupported profile"))["reason"], "unsupported_profile")
+            self.assertEqual(worker.heic_problem(ValueError("truncated box"))["reason"], "corrupt_source")
+            self.assertEqual(worker.heic_problem(ValueError("unknown"))["reason"], "decode_failed")
+
+            request.update(dry_run=True, output_directory="another")
+            live = (await mcp.call_tool("review_images", request)).structured_content
+            self.assertEqual(live["results"][1]["status"], "ok")
+            for index in (0, 2):
+                row = live["results"][index]
+                if live["heic_decoder"]["selected"]:
+                    self.assertEqual((row["width"], row["height"]), (24, 16))
+                else:
+                    self.assertEqual(row["reason"], "decoder_unavailable")

@@ -582,6 +582,16 @@ def export(operation, image, source, codec, scratch, payload, pages):
     return {**info, **extra}
 
 
+def heic_problem(exc):
+    # Do not echo native diagnostics. They can contain local file names.
+    detail = str(exc.__cause__ or exc).lower()
+    if any(word in detail for word in ("unsupported", "not supported", "profile", "not implemented")):
+        return {"reason": "unsupported_profile", "message": "Use a decoder for this HEIC profile or a verified prior preview."}
+    if any(word in detail for word in ("corrupt", "truncated", "invalid input", "end of file", "bad seek", "invalid box")):
+        return {"reason": "corrupt_source", "message": "Check the HEIC against the original or recover a verified copy."}
+    return {"reason": "decode_failed", "message": "Check the HEIC profile and source integrity before retrying."}
+
+
 def execute(scratch, payload):
     operation = payload["operation"]
     if operation == "capabilities":
@@ -591,6 +601,7 @@ def execute(scratch, payload):
     request = payload["request"]
     pixels = 0
     evidence = {}
+    review = operation == "review_images"
     try:
         if operation == "create_contact_sheet":
             image, pixels = contact_sheet(scratch, payload["assets"], request)
@@ -598,7 +609,6 @@ def execute(scratch, payload):
             info = save(image, scratch / "output", "png", request, payload["byte_limit"])
             return {"status": "ok", **info, "input_pixels": pixels}
         page = request["page_index"]
-        review = operation == "review_images"
         if review:
             operation = "thumbnail"
         maximum = request.get("max_input_pixels", payload["pixel_limit"])
@@ -657,8 +667,12 @@ def execute(scratch, payload):
     except ToolError as exc:
         if exc.code == "chunk_full":
             return {"status": "deferred"}
+        if review and codec == "heic" and exc.code in ("native_failure", "unsupported_capability"):
+            evidence.update(heic_problem(exc))
         return {**exc.response(), **evidence, "input_pixels": pixels}
-    except (OSError, pyvips.Error, zipfile.BadZipFile):
+    except (OSError, pyvips.Error, zipfile.BadZipFile) as exc:
+        if review and codec == "heic" and isinstance(exc, pyvips.Error):
+            evidence.update(heic_problem(exc))
         if operation == "verify_decode":
             return {"status": "error", "code": "native_failure", "header": "failed",
                     "full_decode": False, "preservation_ok": False, "profile": "unchecked",

@@ -165,7 +165,7 @@ class PrepareBatch(StrictModel):
 
 
 class ReviewImages(StrictModel):
-    """Inspect 1–32 exact paths in order. Preview PNG thumbnails or set dry_run=false. Resume at next_index."""
+    """Inspect 1–32 exact paths in order. Preview PNG thumbnails or set dry_run=false. Resume at next_index. Check heic_decoder and per-file reasons before using prior previews."""
 
     input_paths: Annotated[list[PathValue], Field(min_length=1, max_length=MAX_BATCH_FILES)]
     output_directory: PathValue
