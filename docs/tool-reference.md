@@ -19,7 +19,7 @@ For setup and a batch recipe, see the [README](../README.md). Each example below
 
 ## Results, errors, and batch paths
 
-A successful file export returns `status: "ok"`, `output_file`, `mime_type`, `width`, `height`, `bands`, `has_alpha`, and `icc_present`. Paths in results are relative to the configured roots. The server stages each output before publication and checks for existing destinations. Directory exports publish all their files as one unit. They require filesystem support for atomic directory publication.
+A successful file export returns `status: "ok"`, `output_file`, `mime_type`, `width`, `height`, `bands`, `has_alpha`, and `icc_present`. Resolve relative file names against their configured roots. The server stages each output before publication and checks for existing destinations. Directory exports publish all their files as one unit. They require filesystem support for atomic directory publication.
 
 When a tool takes `input_path`, you can use `*` and `?` in its last path component. The server scans one directory and handles matches in lexicographic path order. For a glob, `output_file` or `output_directory` is the parent directory for results. The server uses each source stem for the new filename or child directory. Image exports use the format's first extension, such as `.jpg` or `.tif`. The server creates missing output directories during publication. A glob with no matches returns an error. Batches allow 32 files, 160 million total selected input pixels, and up to 4096 entries in the directory scan.
 
@@ -65,6 +65,44 @@ Use this when you need dimensions, orientation, or page count before editing. Re
 ```json
 {"name":"get_info","arguments":{"input_path":"photos/z.png"}}
 ```
+
+For both an exact path and a glob, each authorized result includes the native
+`input_root` and the relative `input_path` with forward slashes. Join them once.
+Use the same pair to match results from `review_images`.
+
+### `review_images`
+
+Use MCP-35 to review 1–32 exact paths from different folders in request order.
+Use a separate output directory for each manifest. Do not use globs.
+The default `dry_run=true` checks paths, source sizes, output conflicts and
+thumbnail geometry without publishing. It can read source data. Set
+`dry_run=false` to write PNGs. The server checks each destination again and
+never replaces a file. A preview cannot guarantee that an encode or write will succeed.
+
+```json
+{"name":"review_images","arguments":{"input_paths":["trip/z.jpg","other/z.jpg","trip/z.jpg"],"output_directory":"review","width":320}}
+```
+
+- The server fits the oriented first page inside a square without enlargement.
+  `width` defaults to 256 and accepts 1–1024 pixels. For each success,
+  `source` gives the original image properties. The outer dimensions describe
+  the PNG. Resolve `output_file` against the response's `output_root`.
+- Use the zero-based `index` to identify each occurrence. Repeats count again.
+  The first two names are `review-0001.png` and `review-0002.png`.
+  Check each row for errors. A policy refusal omits the denied path.
+- Each call accepts up to `max_input_pixels` (default 160 million) and
+  `max_input_bytes` (default 268435456). You can reduce either limit.
+  A single source larger than either limit returns an error in place.
+  `reserved_input_bytes` includes snapshots for header checks, even when
+  the image cannot fit in the remaining pixel budget. `input_pixels`
+  counts admitted pages. The shared job and output limits still apply.
+- A partial response can include deferred rows. When `next_index` is an
+  integer, repeat the same request with `start_index` set to that value.
+  Replace the results from that index onward. Stop when `next_index` is null.
+  Start the write pass at index zero after a preview.
+- For a contact sheet, pass the successful PNGs in order with `order="given"`.
+  Use a null slot for each failed occurrence. Keep the sheet's 40 million
+  input pixel limit.
 
 ### `resize_image`
 

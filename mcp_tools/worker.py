@@ -590,6 +590,7 @@ def execute(scratch, payload):
     source = scratch / f"source.{codec}"
     request = payload["request"]
     pixels = 0
+    evidence = {}
     try:
         if operation == "create_contact_sheet":
             image, pixels = contact_sheet(scratch, payload["assets"], request)
@@ -597,7 +598,10 @@ def execute(scratch, payload):
             info = save(image, scratch / "output", "png", request, payload["byte_limit"])
             return {"status": "ok", **info, "input_pixels": pixels}
         page = request["page_index"]
-        decoder = {}
+        review = operation == "review_images"
+        if review:
+            operation = "thumbnail"
+        maximum = request.get("max_input_pixels", payload["pixel_limit"])
         if codec == "heic" and (page or operation not in {"get_info", "thumbnail", "verify_decode"}):
             raise ToolError("unsupported_capability", "Use primary image inspection or thumbnail.")
         if operation == "recover_preview":
@@ -607,7 +611,7 @@ def execute(scratch, payload):
             check_dimensions(image.width, image.height, MAX_AXIS)
             orientation, pages = metadata(image, "orientation", 1), 1
         elif codec == "heic" and payload.get("heif_fallback"):
-            image, decoder = decode.heif_primary(source)
+            image, evidence = decode.heif_primary(source, payload["pixel_limit"], maximum)
             orientation, pages = 1, 1
         else:
             image, orientation, pages = select_page(source, codec, page, facts_only=operation == "verify_decode")
@@ -622,9 +626,10 @@ def execute(scratch, payload):
             overlay, _, _ = select_page(scratch / "overlay.png", "png", 0)
             check_overlay(image, overlay)
             selected_pixels += overlay.width * overlay.height
-        if selected_pixels > payload["pixel_limit"]:
-            raise ToolError("invalid_input", "The batch exceeds its decoded pixel limit.")
+        decode.check_pixel_budget(selected_pixels, payload["pixel_limit"], maximum)
         pixels = selected_pixels
+        if review:
+            evidence["source"] = source_info(image, codec, orientation, page, pages)
         if operation == "recover_preview":
             check_layout(image)
             preview = image.autorot().thumbnail_image(request["width"], height=request["width"],
@@ -632,7 +637,7 @@ def execute(scratch, payload):
             info = save(preview, scratch / "output", "png", request, payload["byte_limit"])
             info.update(warnings=["PARTIAL_PREVIEW_ONLY"], preservation_ok=False, recovery="tolerant")
         elif operation in {"get_info", "verify_decode"}:
-            info = {**source_info(image, codec, orientation, page, pages), **decoder}
+            info = {**source_info(image, codec, orientation, page, pages), **evidence}
             if operation == "verify_decode":
                 info = decode.verify(image, codec, source, info, check_profile, layout_supported)
         else:
@@ -648,9 +653,11 @@ def execute(scratch, payload):
                 info = make_pyramid(image, scratch, request, payload["byte_limit"], payload["file_byte_limit"])
             else:
                 info = export(operation, image, source, codec, scratch, payload, pages)
-        return {"status": "ok", **info, **decoder, "input_pixels": pixels}
+        return {"status": "ok", **info, **evidence, "input_pixels": pixels}
     except ToolError as exc:
-        return {**exc.response(), "input_pixels": pixels}
+        if exc.code == "chunk_full":
+            return {"status": "deferred"}
+        return {**exc.response(), **evidence, "input_pixels": pixels}
     except (OSError, pyvips.Error, zipfile.BadZipFile):
         if operation == "verify_decode":
             return {"status": "error", "code": "native_failure", "header": "failed",
@@ -658,7 +665,7 @@ def execute(scratch, payload):
                     "recovery": "none", "truncated": None, "warnings": ["unreadable_header"]}
         return {
             **ToolError("native_failure", "libvips could not process this image.").response(),
-            "input_pixels": pixels,
+            **evidence, "input_pixels": pixels,
         }
 
 

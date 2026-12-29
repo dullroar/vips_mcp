@@ -21,7 +21,8 @@ import mcp_fs_policy as fs
 
 from .contracts import (
     EXTENSIONS, ContactSheet, DirectoryOutput, ExtractPage, ImageOutput, Overlay,
-    PrepareBatch, TiledTiff, ToolError,
+    MAX_BATCH_FILES, MAX_BATCH_PIXELS, MAX_REVIEW_BYTES, PrepareBatch, ReviewImages,
+    TiledTiff, ToolError,
 )
 
 MIB = 1024 * 1024
@@ -29,8 +30,6 @@ MAX_SOURCE_BYTES = 64 * MIB
 MAX_OUTPUT_BYTES = 128 * MIB
 MAX_BATCH_BYTES = 256 * MIB
 MAX_SCRATCH_BYTES = 512 * MIB
-MAX_BATCH_PIXELS = 160_000_000
-MAX_BATCH_FILES = 32
 MAX_DIRECTORY_ENTRIES = 4096
 FILE_SECONDS = 30
 JOB_SECONDS = 120
@@ -415,14 +414,20 @@ def invoke_worker(scratch, payload, deadline):
         raise ToolError("native_failure", "The image worker did not complete.") from exc
 
 
-def run_file(name, request, roots, source, destination, deadline, pixels_left, bytes_left):
+def run_file(name, request, roots, source, destination, deadline, pixels_left, bytes_left,
+             *, input_budget=MAX_SCRATCH_BYTES):
     input_root, output_root = roots
     path = output_path(output_root, destination) if destination is not None else None
-    recipe = isinstance(request, PrepareBatch)
-    dry_run = recipe and request.dry_run
-    options = request.recipe.model_dump() if recipe else request.model_dump(exclude={
-        "input_path", "output_file", "input_paths", "overlay_path", "output_directory",
-    })
+    dry_run = isinstance(request, (PrepareBatch, ReviewImages)) and request.dry_run
+    if isinstance(request, PrepareBatch):
+        options = request.recipe.model_dump()
+    elif isinstance(request, ReviewImages):
+        options = {"width": request.width, "height": None, "mode": "fit", "allow_upscale": False,
+                   "max_input_pixels": request.max_input_pixels}
+    else:
+        options = request.model_dump(exclude={
+            "input_path", "output_file", "input_paths", "overlay_path", "output_directory",
+        })
     options.setdefault("page_index", 0)
     directory_result = isinstance(request, DirectoryOutput)
     with tempfile.TemporaryDirectory(prefix="vips-mcp-") as work:
@@ -443,7 +448,8 @@ def run_file(name, request, roots, source, destination, deadline, pixels_left, b
                 budget -= (scratch / f"{stem}.{codec}").stat().st_size
         else:
             allowed = {"tiff", "gif", "webp"} if isinstance(request, ExtractPage) else None
-            codec = snapshot(input_root, source, scratch, options["page_index"], deadline, allowed=allowed)
+            codec = snapshot(input_root, source, scratch, options["page_index"], deadline,
+                             allowed=allowed, budget=input_budget)
             sources["source"] = codec
             if isinstance(request, Overlay):
                 overlay_root, overlay = locate(request.overlay_path)
@@ -464,7 +470,7 @@ def run_file(name, request, roots, source, destination, deadline, pixels_left, b
             deadline,
         )
         pixels = result.pop("input_pixels", 0)
-        if result["status"] == "error" or path is None:
+        if result["status"] != "ok" or path is None:
             return result, pixels, 0
         # The destination copy can be as large as the worker output. Release
         # the inputs and response before creating it.
@@ -524,6 +530,77 @@ def destinations(request, inputs, batch):
     return output_root, outputs
 
 
+def policy_error(exc):
+    code = exc.code if exc.code in {"hydration_required", "hydration_limit"} else "invalid_input"
+    return ToolError(code, exc.code).response()
+
+
+def review_images(request, deadline):
+    """Preflight all paths before publication. Charge repeated sources independently."""
+    out_root, folder = locate(request.output_directory, output=True, directory=True)
+    output_directory(out_root, folder)
+    rows = []
+    pending = []
+    for index in range(request.start_index, len(request.input_paths)):
+        destination = folder / f"review-{index + 1:04}.png"
+        row = {"index": index, "status": "deferred"}
+        rows.append(row)
+        try:
+            remaining(deadline)
+            root, source = locate(request.input_paths[index])
+            row.update(input_root=str(root), input_path=source.as_posix())
+            details = inside(root, source).stat()
+            if not stat.S_ISREG(details.st_mode) or not 0 < details.st_size <= min(
+                MAX_SOURCE_BYTES, request.max_input_bytes
+            ):
+                raise ToolError("invalid_input", "The input is invalid or exceeds the input byte limit.")
+            row["input_bytes"] = details.st_size
+            output_path(out_root, destination)
+            pending.append((row, root, source, destination))
+        except fs.Denied as exc:
+            row.update(policy_error(exc))
+        except ToolError as exc:
+            row.update(exc.response())
+        except OSError:
+            row.update(ToolError("invalid_input", "The input file cannot be read.").response())
+
+    pixels_left = request.max_input_pixels
+    input_left = request.max_input_bytes
+    output_left = MAX_BATCH_BYTES
+    next_index = None
+    for row, root, source, destination in pending:
+        if row["input_bytes"] > input_left:
+            next_index = row["index"]
+            break
+        input_left -= row["input_bytes"]
+        try:
+            remaining(deadline)
+            result, pixels, size = run_file(
+                "review_images", request, (root, out_root), source, destination,
+                min(deadline, time.monotonic() + FILE_SECONDS), pixels_left, output_left,
+                input_budget=row["input_bytes"],
+            )
+            if result["status"] == "deferred":
+                next_index = row["index"]
+                break
+            pixels_left -= pixels
+            output_left -= size
+            row.update(result)
+        except fs.Denied as exc:
+            row.update(policy_error(exc))
+        except ToolError as exc:
+            row.update(exc.response())
+        except OSError:
+            row.update(ToolError("native_failure", "The image job could not access its files.").response())
+    return {
+        "status": "ok" if all(row["status"] == "ok" for row in rows) else "partial",
+        "dry_run": request.dry_run, "output_root": str(out_root), "results": rows,
+        "next_index": next_index, "input_pixels": request.max_input_pixels - pixels_left,
+        "reserved_input_bytes": request.max_input_bytes - input_left,
+        "published_bytes": MAX_BATCH_BYTES - output_left,
+    }
+
+
 def run_job(name, request):
     if not JOBS.acquire(blocking=False):
         raise ToolError("native_failure", "The server already has two active jobs.")
@@ -533,6 +610,8 @@ def run_job(name, request):
             return {"status": "ok", **fs.list_roots(inputs=configured(), outputs=configured(output=True))}
         if name == "preflight_publish":
             return preflight_publish(request)
+        if isinstance(request, ReviewImages):
+            return review_images(request, deadline)
         if name == "capabilities":
             with tempfile.TemporaryDirectory(prefix="vips-probe-") as work:
                 result = invoke_worker(Path(work), {"operation": name}, min(deadline, time.monotonic() + FILE_SECONDS))
@@ -541,7 +620,8 @@ def run_job(name, request):
                     key: list(EXTENSIONS["png"]) for key in ("crop_image", "create_contact_sheet")
                 }
                 result["limits"] = {"files": MAX_BATCH_FILES, "entries": MAX_DIRECTORY_ENTRIES,
-                                    "file_bytes": MAX_SOURCE_BYTES, "batch_pixels": MAX_BATCH_PIXELS}
+                                    "file_bytes": MAX_SOURCE_BYTES, "batch_pixels": MAX_BATCH_PIXELS,
+                                    "review_input_bytes": MAX_REVIEW_BYTES}
                 return result
         recipe = isinstance(request, PrepareBatch)
         if recipe:
@@ -574,6 +654,8 @@ def run_job(name, request):
                 result = exc.response()
             except OSError:
                 result = ToolError("native_failure", "The image job could not access its files.").response()
+            if name == "get_info":
+                result.update(input_root=str(input_root), input_path=source.as_posix())
             if not batch:
                 return result
             item = {"input_path": source.as_posix(), **result}

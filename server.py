@@ -9,7 +9,7 @@ from mcp.server.fastmcp import FastMCP
 from pydantic import ValidationError
 
 import mcp_fs_policy as fs
-from mcp_tools.boundary import run_job
+from mcp_tools.boundary import policy_error, run_job
 from mcp_tools.contracts import TOOLS, ToolError
 
 
@@ -49,8 +49,7 @@ class VipsMCP(FastMCP):
                 raise ToolError("invalid_input", message) from exc
             result = await anyio.to_thread.run_sync(dispatch, name, request, options)
         except fs.Denied as exc:
-            code = exc.code if exc.code in {"hydration_required", "hydration_limit"} else "invalid_input"
-            result = ToolError(code, exc.code).response()
+            result = policy_error(exc)
         except ToolError as exc:
             result = exc.response()
         return types.CallToolResult(
