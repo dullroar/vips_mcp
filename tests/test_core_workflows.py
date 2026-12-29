@@ -42,12 +42,12 @@ class CoreWorkflowsTest(unittest.IsolatedAsyncioTestCase):
 
     async def call(self, session, name, *, error=None, **args):
         result = await session.call_tool(name, args)
-        self.assertEqual(result.isError, error is not None, result.structuredContent)
+        self.assertEqual(result.is_error, error is not None, result.structured_content)
         if error:
-            self.assertEqual(result.structuredContent["code"], error)
+            self.assertEqual(result.structured_content["code"], error)
             if "output_file" in args:
                 self.assertFalse((self.root / args["output_file"]).exists())
-        return result.structuredContent
+        return result.structured_content
 
     async def test_headline_percentage_and_directory_recipe(self):
         (self.root / "photos").mkdir()

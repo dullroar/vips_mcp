@@ -1,11 +1,11 @@
-"""FastMCP entry point for bounded local libvips operations."""
+"""MCPServer entry point for bounded local libvips operations."""
 
 import argparse
 import json
 
 import anyio
 from mcp import types
-from mcp.server.fastmcp import FastMCP
+from mcp.server import MCPServer
 from pydantic import ValidationError
 
 import mcp_fs_policy as fs
@@ -25,14 +25,14 @@ def dispatch(name, request, options):
         return run_job(name, request)
 
 
-class VipsMCP(FastMCP):
+class VipsMCP(MCPServer):
     async def list_tools(self) -> list[types.Tool]:
         return [
-            types.Tool(name=name, description=model.__doc__, inputSchema=schema(name, model))
+            types.Tool(name=name, description=model.__doc__, input_schema=schema(name, model))
             for name, model in TOOLS.items()
         ]
 
-    async def call_tool(self, name: str, arguments: dict) -> types.CallToolResult:
+    async def call_tool(self, name: str, arguments: dict, context=None) -> types.CallToolResult:
         try:
             if name not in TOOLS:
                 raise ToolError("unsupported_capability", "This tool is not available.")
@@ -53,8 +53,8 @@ class VipsMCP(FastMCP):
         except ToolError as exc:
             result = exc.response()
         return types.CallToolResult(
-            isError=result["status"] == "error",
-            structuredContent=result,
+            is_error=result["status"] == "error",
+            structured_content=result,
             content=[types.TextContent(type="text", text=json.dumps(result))],
         )
 
@@ -70,6 +70,6 @@ if __name__ == "__main__":
     args = parser.parse_args()
 
     if args.transport == "sse":
-        mcp.settings.host = args.host
-        mcp.settings.port = args.port
-    mcp.run(transport=args.transport)
+        mcp.run(transport="sse", host=args.host, port=args.port)
+    else:
+        mcp.run()

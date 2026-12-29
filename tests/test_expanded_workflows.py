@@ -39,8 +39,8 @@ class ExpandedWorkflowsTest(unittest.IsolatedAsyncioTestCase):
 
     async def call(self, session, name, *, error=None, **args):
         reply = await session.call_tool(name, args)
-        data = reply.structuredContent
-        self.assertEqual(reply.isError, error is not None, data)
+        data = reply.structured_content
+        self.assertEqual(reply.is_error, error is not None, data)
         if error:
             self.assertEqual(data["code"], error)
         else:
@@ -60,7 +60,7 @@ class ExpandedWorkflowsTest(unittest.IsolatedAsyncioTestCase):
         async def check(session):
             for dry in (True, False):
                 result = await session.call_tool("review_images", {**request, **({} if dry else {"dry_run": False})})
-                data = result.structuredContent
+                data = result.structured_content
                 self.assertEqual((data["status"], data["dry_run"], data["next_index"]), ("partial", dry, None))
                 rows = data["results"]
                 self.assertEqual([r["index"] for r in rows], list(range(len(paths))))
@@ -99,7 +99,7 @@ class ExpandedWorkflowsTest(unittest.IsolatedAsyncioTestCase):
             for key, limit in [("max_input_pixels", 7200), ("max_input_bytes", size)]:
                 args = {"input_paths": ["photo.png"] * 2, "output_directory": key,
                         key: limit, "dry_run": False}
-                first = (await session.call_tool("review_images", args)).structuredContent
+                first = (await session.call_tool("review_images", args)).structured_content
                 self.assertEqual(first["next_index"], 1)
                 self.assertEqual([r["status"] for r in first["results"]], ["ok", "deferred"])
                 self.assertEqual(first["input_pixels"], 7200)
@@ -111,8 +111,8 @@ class ExpandedWorkflowsTest(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue((self.root / key / "review-0002.png").exists())
             too_big = await session.call_tool("review_images", {
                 "input_paths": ["photo.png"], "output_directory": "small", "max_input_pixels": 7199})
-            self.assertIsNone(too_big.structuredContent["next_index"])
-            self.assertEqual(too_big.structuredContent["results"][0]["code"], "invalid_input")
+            self.assertIsNone(too_big.structured_content["next_index"])
+            self.assertEqual(too_big.structured_content["results"][0]["code"], "invalid_input")
 
         await self.check_server(check)
 

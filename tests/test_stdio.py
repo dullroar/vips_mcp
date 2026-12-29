@@ -56,9 +56,9 @@ class StdioTest(unittest.IsolatedAsyncioTestCase):
                     "resize_image",
                     {"input_path": source.name, "scale_percent": 50, "output_file": output.name},
                 )
-                self.assertFalse(result.isError, result)
+                self.assertFalse(result.is_error, result)
                 self.assertEqual(
-                    result.structuredContent,
+                    result.structured_content,
                     {
                         "status": "ok", "output_file": output.name, "mime_type": "image/png",
                         "width": 20, "height": 15, "bands": 1,
