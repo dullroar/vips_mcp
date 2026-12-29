@@ -8,7 +8,9 @@ For setup and a batch recipe, see the [README](../README.md). Each example below
 
 ## Shared inputs and limits
 
-- Supply `input_path` and, for image exports, `output_file`. The batch recipe, contact sheet, pyramid, and channel export have their own path fields. Use forward slashes and paths relative to the configured roots. Each path can use up to 512 UTF-8 bytes. The server rejects absolute paths, parent traversal, URI schemes, native filename options, and links that escape a root.
+- Call `list_roots` with no arguments to see available local directories. Use an absolute local path or a path relative to your home directory. Set `input_root` and `output_root` to narrow the directories for one call. These limits apply to all tiles, overlays and generated outputs.
+- `include_hidden`, `allow_hydration` and `allow_appdata_write` default to `false`. See the [README](../README.md) for the local storage policy.
+- Supply `input_path` and, for image exports, `output_file`. The batch recipe, contact sheet, pyramid, and channel export have their own path fields. Each path can use up to 512 UTF-8 bytes. The server rejects parent traversal, URI schemes, native filename options, and links that escape a root.
 - Use `page_index` from 0 to 31, with default 0, for tools that take `input_path`. `extract_page` requires an explicit index. The server selects one page from TIFF, GIF, or WebP. The contact sheet and recipe use the first page. Geometry uses the displayed orientation.
 - The supported inputs are JPEG, PNG, WebP, classic TIFF, and GIF. Transforms use 8-bit grayscale or RGB, with optional alpha. Inspection can report other layouts in supported formats. Each input is limited to 64 MiB, 16,384 pixels per axis, 40 million pixels per selected page, and 32 pages or frames.
 - Use integer pixel dimensions from 1 to 8192 for general size fields. Single-image outputs are limited to 8192 pixels per axis and 40 million pixels. Each job is limited to 512 MiB of scratch space and 256 MiB of published outputs, with at most 128 MiB per output image. The server allows two active jobs, with up to 30 seconds per file and 120 seconds per job.
@@ -25,6 +27,8 @@ A batch returns `results` with one entry per matched input, including its `input
 
 | Code | Meaning |
 | --- | --- |
+| `hydration_required` | The exact input is available online only. Set `allow_hydration` to read it within the download limit. |
+| `hydration_limit` | The requested online files exceed the download limit. |
 | `invalid_input` | An argument, path, size, or page selection failed validation. A resource limit can also cause this error. |
 | `unsupported_capability` | The method, media format, pixel layout, or required backend feature is unavailable. |
 | `conflict` | An output already exists or multiple inputs would produce the same destination. |

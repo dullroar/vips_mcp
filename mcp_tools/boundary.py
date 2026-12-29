@@ -17,6 +17,8 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
+import mcp_fs_policy as fs
+
 from .contracts import (
     EXTENSIONS, ContactSheet, DirectoryOutput, ExtractPage, ImageOutput, Overlay,
     PrepareBatch, TiledTiff, ToolError,
@@ -50,22 +52,41 @@ def reserved_component(part):
     return bool(re.fullmatch(r"CON|PRN|AUX|NUL|CONIN[$]|CONOUT[$]|(?:COM|LPT)[0-9¹²³]", base, re.I))
 
 
-def local_path(value, *, pattern=False):
+def check_length(value):
     try:
-        size = len(value.encode("utf-8"))
+        if len(value.encode("utf-8")) > 512:
+            raise ToolError("invalid_input", "The local path exceeds 512 bytes.")
     except UnicodeError as exc:
         raise ToolError("invalid_input", "Use a UTF-8 local path.") from exc
+
+
+def local_path(value, *, pattern=False):
+    check_length(value)
     parts = value.split("/")
     forbidden = '[]:\\"<>|' if pattern else '[]:\\"<>|*?'
     if (
-        size > 512
-        or any(part in {"", ".", ".."} or part.endswith((" ", ".")) for part in parts)
+        any(part in {"", ".", ".."} or part.endswith((" ", ".")) for part in parts)
         or any(char in forbidden or ord(char) < 32 or ord(char) == 127 for char in value)
         or any(reserved_component(part) for part in parts)
         or (pattern and any("*" in part or "?" in part for part in parts[:-1]))
     ):
-        raise ToolError("invalid_input", "Use a relative local path without native options.")
+        raise ToolError("invalid_input", "Use a local path without native options.")
     return Path(*parts)
+
+
+def configured(*, output=False):
+    key = "VIPS_MCP_OUTPUT_ROOT" if output else "VIPS_MCP_INPUT_ROOT"
+    return [Path(os.environ[key])] if key in os.environ else None
+
+
+def locate(value, *, output=False, pattern=False, directory=False):
+    check_length(value)
+    if not directory and value.endswith(("/", "\\")):
+        raise ToolError("invalid_input", "Supply a file name.")
+    root, relative = fs.locate(value, output=output, roots=configured(output=output), glob=pattern)
+    if not directory or relative != Path("."):
+        local_path(relative.as_posix(), pattern=pattern)
+    return root, relative
 
 
 def inside(root, path):
@@ -117,6 +138,10 @@ def scan(root, parent_path, deadline, matches_name):
                 remaining(deadline)
                 if count > MAX_DIRECTORY_ENTRIES:
                     raise ToolError("invalid_input", "The batch directory exceeds the scan limit.")
+                try:
+                    fs.check(parent / item.name, discover=True)
+                except fs.Denied:
+                    continue
                 if matches_name(item):
                     matches.append(parent_path / item.name)
                     if len(matches) > MAX_BATCH_FILES:
@@ -165,6 +190,7 @@ def copy_bounded(source, target, limit, deadline):
 @contextmanager
 def open_input(root, path):
     local_path(path.as_posix())
+    fs.check(root / path)
     source = inside(root, path)
     try:
         with directory(source.parent) as fd:
@@ -196,10 +222,6 @@ def snapshot(root, path, scratch, page, deadline, *, stem="source", allowed=None
     return codec
 
 
-def directory_path(value):
-    return Path(".") if value == "." else local_path(value)
-
-
 def discover_recipe(root, path, deadline):
     def recognized(item):
         if not item.is_file(follow_symlinks=False) and not item.is_symlink():
@@ -219,6 +241,7 @@ def discover_recipe(root, path, deadline):
 
 def output_path(root, relative):
     local_path(relative.as_posix())
+    fs.check(root / relative, output=True)
     path = output_directory(root, relative.parent) / relative.name
     if os.path.lexists(path):
         raise ToolError("conflict", "The output already exists.")
@@ -245,12 +268,12 @@ def publish(staged, path, limit, deadline):
             try:
                 with os.fdopen(descriptor, "wb") as target, staged.open("rb") as source:
                     copy_bounded(source, target, limit, deadline)
-                os.link(
-                    temp_entry, entry(path, fd), src_dir_fd=fd, dst_dir_fd=fd,
-                    follow_symlinks=False,
-                )
+                fs.publish(temp_entry, entry(path, fd), dir_fd=fd)
             finally:
-                os.unlink(temp_entry, dir_fd=fd)
+                try:
+                    os.unlink(temp_entry, dir_fd=fd)
+                except FileNotFoundError:
+                    pass  # The filesystem required a no-replace rename.
     except FileExistsError as exc:
         raise ToolError("conflict", "The output already exists.") from exc
     except OSError as exc:
@@ -371,9 +394,9 @@ def run_file(name, request, roots, source, destination, deadline, pixels_left, b
         if isinstance(request, ContactSheet):
             # Reserve space for the encoded sheet and its worker response.
             budget = MAX_SCRATCH_BYTES - MAX_OUTPUT_BYTES - 65_536
-            for index, member in enumerate(source):
+            for index, (member_root, member) in enumerate(source):
                 stem = f"tile-{index}"
-                codec = snapshot(input_root, member, scratch, 0, deadline, stem=stem, budget=budget)
+                codec = snapshot(member_root, member, scratch, 0, deadline, stem=stem, budget=budget)
                 sources[stem] = codec
                 budget -= (scratch / f"{stem}.{codec}").stat().st_size
         else:
@@ -381,8 +404,9 @@ def run_file(name, request, roots, source, destination, deadline, pixels_left, b
             codec = snapshot(input_root, source, scratch, options["page_index"], deadline, allowed=allowed)
             sources["source"] = codec
             if isinstance(request, Overlay):
-                overlay = local_path(request.overlay_path)
-                sources["overlay"] = snapshot(input_root, overlay, scratch, 0, deadline, stem="overlay", allowed={"png"})
+                overlay_root, overlay = locate(request.overlay_path)
+                sources["overlay"] = snapshot(overlay_root, overlay, scratch, 0, deadline,
+                                              stem="overlay", allowed={"png"})
         result = invoke_worker(
             scratch,
             {
@@ -430,32 +454,32 @@ def run_file(name, request, roots, source, destination, deadline, pixels_left, b
         return result, pixels, size
 
 
-def destinations(request, inputs, batch, output_root):
+def destinations(request, inputs, batch):
     if isinstance(request, PrepareBatch):
-        relative = directory_path(request.output_directory)
+        output_root, relative = locate(request.output_directory, output=True, directory=True)
         output_directory(output_root, relative)
         codec = request.recipe.output_format
     elif isinstance(request, DirectoryOutput):
-        relative = local_path(request.output_directory)
+        output_root, relative = locate(request.output_directory, output=True, directory=batch)
         if not batch:
-            return [relative]
+            return output_root, [relative]
         output_directory(output_root, relative)
         codec = None
     elif isinstance(request, (ImageOutput, ContactSheet)):
-        relative = local_path(request.output_file.removesuffix("/") if batch else request.output_file)
+        output_root, relative = locate(request.output_file, output=True, directory=batch)
         codec = "tiff" if isinstance(request, TiledTiff) else getattr(request, "output_format", "png")
     else:
-        return [None] * len(inputs)
+        return None, [None] * len(inputs)
     extensions = EXTENSIONS[codec] if codec else ("",)
     if not batch:
         if relative.suffix.lower() not in extensions:
             raise ToolError("invalid_input", "The output extension does not match the output format.")
-        return [relative]
+        return output_root, [relative]
     outputs = [relative / (source.stem + extensions[0]) for source in inputs]
     names = {unicodedata.normalize("NFC", path.as_posix()).casefold() for path in outputs}
     if len(names) != len(outputs):
         raise ToolError("conflict", "Multiple inputs have the same output name.")
-    return outputs
+    return output_root, outputs
 
 
 def run_job(name, request):
@@ -463,31 +487,29 @@ def run_job(name, request):
         raise ToolError("native_failure", "The server already has two active jobs.")
     deadline = time.monotonic() + JOB_SECONDS
     try:
-        try:
-            roots = tuple(
-                Path(os.environ.get(key, ".")).resolve()
-                for key in ("VIPS_MCP_INPUT_ROOT", "VIPS_MCP_OUTPUT_ROOT")
-            )
-        except (OSError, RuntimeError) as exc:
-            raise ToolError("native_failure", "The configured roots cannot be resolved.") from exc
+        if name == "list_roots":
+            return {"status": "ok", **fs.list_roots(inputs=configured(), outputs=configured(output=True))}
         if name == "capabilities":
             with tempfile.TemporaryDirectory(prefix="vips-probe-") as work:
                 result = invoke_worker(Path(work), {"operation": name}, min(deadline, time.monotonic() + FILE_SECONDS))
-                result.update(input_roots=["default"], output_roots=["default"],
-                              limits={"files": MAX_BATCH_FILES, "entries": MAX_DIRECTORY_ENTRIES,
-                                      "file_bytes": MAX_SOURCE_BYTES, "batch_pixels": MAX_BATCH_PIXELS})
+                result.update(fs.list_roots(inputs=configured(), outputs=configured(output=True)))
+                result["limits"] = {"files": MAX_BATCH_FILES, "entries": MAX_DIRECTORY_ENTRIES,
+                                    "file_bytes": MAX_SOURCE_BYTES, "batch_pixels": MAX_BATCH_PIXELS}
                 return result
         recipe = isinstance(request, PrepareBatch)
         if recipe:
-            path = directory_path(request.input_directory)
-            inputs, batch = discover_recipe(roots[0], path, deadline), True
+            input_root, path = locate(request.input_directory, directory=True)
+            inputs, batch = discover_recipe(input_root, path, deadline), True
         elif isinstance(request, ContactSheet):
-            inputs = [sorted((local_path(value) for value in request.input_paths), key=Path.as_posix)]
+            input_root = None  # Each tile can have a different authorized root.
+            inputs = [sorted((locate(value) for value in request.input_paths),
+                             key=lambda pair: (pair[0] / pair[1]).as_posix())]
             batch = False
         else:
-            path = local_path(request.input_path, pattern=True)
-            inputs, batch = discover(roots[0], path, deadline)
-        outputs = destinations(request, inputs, batch, roots[1])
+            input_root, path = locate(request.input_path, pattern=True)
+            inputs, batch = discover(input_root, path, deadline)
+        output_root, outputs = destinations(request, inputs, batch)
+        roots = input_root, output_root
         results = []
         pixels_left, bytes_left = MAX_BATCH_PIXELS, MAX_BATCH_BYTES
         for source, destination in zip(inputs, outputs):
