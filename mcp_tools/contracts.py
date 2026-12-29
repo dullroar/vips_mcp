@@ -122,7 +122,7 @@ class Flip(ImageOutput):
 
 
 class Crop(ImageOutput):
-    """Extract a rectangle in oriented source coordinates."""
+    """Extract an oriented rectangle to PNG (.png only). Use preflight_publish first."""
 
     left: Offset
     top: Offset
@@ -175,10 +175,20 @@ class Info(ImageInput):
     """Inspect the selected image page without exporting an image."""
 
 
-class ContactSheet(StrictModel):
-    """Fit first pages into a grid ordered by input path."""
+class PreflightPublish(StrictModel):
+    """Test PNG (.png) publication with private probes in an existing directory. Leaves the target untouched."""
 
-    input_paths: Annotated[list[PathValue], Field(min_length=1, max_length=32)]
+    output_file: PathValue
+    operation: Literal["crop_image", "create_contact_sheet"]
+
+
+class ContactSheet(StrictModel):
+    """Write PNG (.png only). Sort 1–32 paths or use order=given with optional IDs and null redactions."""
+
+    input_paths: Annotated[list[PathValue | None], Field(min_length=1, max_length=32)]
+    order: Literal["path", "given"] = "path"
+    tile_ids: Annotated[list[Annotated[int, Field(ge=1, le=99999)] | None],
+                        Field(min_length=1, max_length=32)] | None = None
     output_file: PathValue
     columns: Annotated[int, Field(ge=1, le=8)] = 4
     tile_width: Annotated[int, Field(ge=16, le=1024)] = 256
@@ -195,6 +205,17 @@ class ContactSheet(StrictModel):
 
     @model_validator(mode="after")
     def check_grid(self):
+        if self.order != "given" and (self.tile_ids is not None or None in self.input_paths):
+            raise ValueError("Labels and redactions require explicit order.")
+        if self.tile_ids is not None:
+            if len(self.tile_ids) != len(self.input_paths) or self.tile_width < 48:
+                raise ValueError("Use one ID per slot and at least 48 pixels of tile width.")
+            if any((name is None) != (label is None)
+                   for name, label in zip(self.input_paths, self.tile_ids)):
+                raise ValueError("Use a null ID only for a redacted slot.")
+            ids = [n for n in self.tile_ids if n is not None]
+            if len(ids) != len(set(ids)):
+                raise ValueError("Tile IDs must be unique.")
         width, height = self.dimensions()
         if max(width, height) > 8192 or width * height > MAX_PIXELS:
             raise ValueError("The sheet exceeds the output dimensions.")
@@ -318,7 +339,7 @@ class ListRoots(StrictModel):
 
 
 class Capabilities(StrictModel):
-    """Probe installed decoders with small synthetic fixtures."""
+    """Probe decoders and list output_extensions for crop_image and create_contact_sheet."""
 
 
 class Recovery(ImageOutput):
@@ -336,6 +357,7 @@ TOOLS = {
     "recover_preview": Recovery,
     "capabilities": Capabilities,
     "list_roots": ListRoots,
+    "preflight_publish": PreflightPublish,
     "verify_decode": Verify,
     "get_info": Info,
     "convert_image": Convert,

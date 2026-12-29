@@ -224,10 +224,30 @@ def check_layout(image, *, preserve_invalid_profile=False):
         check_profile(image)
 
 
+def numbered(tile, number):
+    """Draw bounded decimal IDs without loading fonts or accepting markup."""
+    # Each digit has five rows of three bits, with a one-pixel gutter.
+    digits = ("75557", "26227", "71747", "71717", "55711",
+              "74717", "74757", "71111", "75757", "75717")
+    glyphs = [digits[int(n)] for n in str(number)]
+    width = len(glyphs) * 4 + 1
+    pixels = bytearray(width * 7)
+    for i, glyph in enumerate(glyphs):
+        for row, bits in enumerate(glyph):
+            for col in range(3):
+                if int(bits) & (4 >> col):
+                    pixels[(row + 1) * width + 1 + 4 * i + col] = 255
+    mask = pyvips.Image.new_from_memory(bytes(pixels), width, 7, 1, "uchar").zoom(2, 2)
+    return tile.insert(mask.bandjoin([mask, mask]), 0, 0)
+
+
 def contact_sheet(scratch, assets, request):
     images = []
     pixels = 0
     for stem, codec in assets.items():
+        if codec is None:
+            images.append(None)
+            continue
         image, _, _ = select_page(scratch / f"{stem}.{codec}", codec, 0)
         check_layout(image)
         pixels += image.width * image.height
@@ -237,12 +257,18 @@ def contact_sheet(scratch, assets, request):
     width, height = request["tile_width"], request["tile_height"]
     background = request["background"]
     tiles = []
-    for image in images:
+    for index, image in enumerate(images):
+        if image is None:
+            tiles.append(pyvips.Image.black(width, height, bands=3).copy(interpretation="srgb"))
+            continue
         tile = color_profile(image.autorot(), "use_srgb")
         tile = pad_image(tile, {
             "width": width, "height": height, "background": background, "allow_upscale": False,
         })
-        tiles.append(flatten(tile, background))
+        tile = flatten(tile, background)
+        if request.get("tile_ids"):
+            tile = numbered(tile, request["tile_ids"][index])
+        tiles.append(tile)
     _, samples = opaque_background(tiles[0], background)
     return pyvips.Image.arrayjoin(
         tiles, across=request["columns"], shim=request["spacing"], background=samples,

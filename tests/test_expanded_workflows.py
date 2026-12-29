@@ -47,6 +47,27 @@ class ExpandedWorkflowsTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(data["status"], "ok")
         return data
 
+    async def test_mcp_29_numbered_selection(self):
+        self.constant("z.png", [30, 70, 80], 48, 32)
+        self.constant("a.png", [240, 10, 10], 48, 32)
+
+        async def check(session):
+            caps = await self.call(session, "capabilities")
+            for operation in ("crop_image", "create_contact_sheet"):
+                self.assertEqual(caps["output_extensions"][operation], [".png"])
+            args = dict(input_paths=["z.png", None, "a.png"], output_file="sheet.png", columns=2,
+                        order="given", tile_ids=[1, None, 33], tile_width=48, tile_height=32)
+            for bad in ({"tile_ids": [1, None, 1]}, {"tile_ids": [1, 2, 3]}, {"order": "path"}):
+                await self.call(session, "create_contact_sheet", **{**args, **bad}, error="invalid_input")
+            await self.call(session, "create_contact_sheet", **args)
+            self.assertEqual(self.sample("sheet.png", 4, 2), [255] * 3)
+            self.assertEqual(self.sample("sheet.png", 24, 16), [30, 70, 80])
+            self.assertEqual(self.open("sheet.png").crop(52, 0, 48, 32).max(), 0)
+            self.assertEqual(self.sample("sheet.png", 24, 52), [240, 10, 10])
+            self.assertEqual(self.sample("sheet.png", 76, 52), [255] * 3)
+
+        await self.check_server(check)
+
     async def test_composition_and_trim(self):
         self.constant("z.png", [12, 40, 220], 16, 16)
         self.constant("a.png", [240, 10, 10], 16, 16)

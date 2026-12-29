@@ -258,6 +258,43 @@ def output_directory(root, relative):
     return path
 
 
+def check_extension(relative, extensions):
+    if relative.suffix.lower() not in extensions:
+        raise ToolError("invalid_input", "Required output extension: " + " or ".join(extensions))
+
+
+def preflight_publish(request):
+    """Check the actual no-replace mechanism without creating the destination."""
+    root, relative = locate(request.output_file, output=True)
+    check_extension(relative, EXTENSIONS["png"])
+    path = output_path(root, relative)
+    try:
+        with directory(path.parent) as fd:
+            probes = [entry(path.with_name(f".vips-{uuid.uuid4().hex}"), fd) for _ in range(2)]
+            handle = os.open(probes[0], os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=fd)
+            original = os.fstat(handle)
+            os.close(handle)
+            try:
+                fs.publish(*probes, dir_fd=fd)
+                if os.path.lexists(path):
+                    raise ToolError("conflict", "The output already exists.")
+            finally:
+                for probe in reversed(probes):
+                    try:
+                        details = os.stat(probe, dir_fd=fd, follow_symlinks=False)
+                        if os.path.samestat(details, original):
+                            os.unlink(probe, dir_fd=fd)
+                    except FileNotFoundError:
+                        pass
+    except FileNotFoundError as exc:
+        raise ToolError("invalid_input", "Create the output directory before preflight.") from exc
+    except OSError as exc:
+        if exc.errno in {errno.EACCES, errno.EPERM, errno.EROFS}:
+            raise ToolError("permission_denied", "Destination permissions prevent publication.") from exc
+        raise ToolError("native_failure", "The publication probe failed.") from exc
+    return {"status": "ok", "operation": request.operation, "extension": ".png", "publishable": True}
+
+
 def publish(staged, path, limit, deadline):
     try:
         with directory(path.parent, create=True) as fd:
@@ -394,9 +431,14 @@ def run_file(name, request, roots, source, destination, deadline, pixels_left, b
         if isinstance(request, ContactSheet):
             # Reserve space for the encoded sheet and its worker response.
             budget = MAX_SCRATCH_BYTES - MAX_OUTPUT_BYTES - 65_536
-            for index, (member_root, member) in enumerate(source):
+            for index, member in enumerate(source):
                 stem = f"tile-{index}"
-                codec = snapshot(member_root, member, scratch, 0, deadline, stem=stem, budget=budget)
+                if member is None:
+                    sources[stem] = None
+                    continue
+                codec = snapshot(*member, scratch, 0, deadline, stem=stem, budget=budget)
+                if codec == "heic":
+                    raise ToolError("unsupported_capability", "Create and verify a PNG thumbnail for HEIC first.")
                 sources[stem] = codec
                 budget -= (scratch / f"{stem}.{codec}").stat().st_size
         else:
@@ -427,7 +469,8 @@ def run_file(name, request, roots, source, destination, deadline, pixels_left, b
         # The destination copy can be as large as the worker output. Release
         # the inputs and response before creating it.
         for stem, codec in sources.items():
-            (scratch / f"{stem}.{codec}").unlink()
+            if codec is not None:
+                (scratch / f"{stem}.{codec}").unlink()
         (scratch / "result.json").unlink()
         if directory_result:
             try:
@@ -472,8 +515,7 @@ def destinations(request, inputs, batch):
         return None, [None] * len(inputs)
     extensions = EXTENSIONS[codec] if codec else ("",)
     if not batch:
-        if relative.suffix.lower() not in extensions:
-            raise ToolError("invalid_input", "The output extension does not match the output format.")
+        check_extension(relative, extensions)
         return output_root, [relative]
     outputs = [relative / (source.stem + extensions[0]) for source in inputs]
     names = {unicodedata.normalize("NFC", path.as_posix()).casefold() for path in outputs}
@@ -489,10 +531,15 @@ def run_job(name, request):
     try:
         if name == "list_roots":
             return {"status": "ok", **fs.list_roots(inputs=configured(), outputs=configured(output=True))}
+        if name == "preflight_publish":
+            return preflight_publish(request)
         if name == "capabilities":
             with tempfile.TemporaryDirectory(prefix="vips-probe-") as work:
                 result = invoke_worker(Path(work), {"operation": name}, min(deadline, time.monotonic() + FILE_SECONDS))
                 result.update(fs.list_roots(inputs=configured(), outputs=configured(output=True)))
+                result["output_extensions"] = {
+                    key: list(EXTENSIONS["png"]) for key in ("crop_image", "create_contact_sheet")
+                }
                 result["limits"] = {"files": MAX_BATCH_FILES, "entries": MAX_DIRECTORY_ENTRIES,
                                     "file_bytes": MAX_SOURCE_BYTES, "batch_pixels": MAX_BATCH_PIXELS}
                 return result
@@ -502,8 +549,10 @@ def run_job(name, request):
             inputs, batch = discover_recipe(input_root, path, deadline), True
         elif isinstance(request, ContactSheet):
             input_root = None  # Each tile can have a different authorized root.
-            inputs = [sorted((locate(value) for value in request.input_paths),
-                             key=lambda pair: (pair[0] / pair[1]).as_posix())]
+            tiles = [locate(value) if value is not None else None for value in request.input_paths]
+            if request.order == "path":
+                tiles.sort(key=lambda pair: (pair[0] / pair[1]).as_posix())
+            inputs = [tiles]
             batch = False
         else:
             input_root, path = locate(request.input_path, pattern=True)

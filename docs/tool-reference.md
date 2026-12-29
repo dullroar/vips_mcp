@@ -31,6 +31,7 @@ A batch returns `results` with one entry per matched input, including its `input
 | `hydration_limit` | The requested online files exceed the download limit. |
 | `invalid_input` | An argument, path, size, or page selection failed validation. A resource limit can also cause this error. |
 | `unsupported_capability` | The method, media format, pixel layout, or required backend feature is unavailable. |
+| `permission_denied` | Publication preflight found a permission or read-only filesystem error. |
 | `conflict` | An output already exists or multiple inputs would produce the same destination. |
 | `native_failure` | Image processing or file access failed, the job reached its deadline, or the server is at its active job limit. |
 
@@ -105,6 +106,21 @@ Use this when you need to mirror a scan. Supply `direction` as `horizontal` or `
 {"name":"flip_image","arguments":{"input_path":"scans/page.png","output_file":"edited/mirror.png","direction":"horizontal"}}
 ```
 
+### `preflight_publish`
+
+Call `capabilities` for `output_extensions`. MCP-29 crops and contact sheets
+require PNG (`.png`). Test one destination before reading a large source.
+
+```json
+{"name":"preflight_publish","arguments":{"operation":"crop_image","output_file":"edited/crop.png"}}
+```
+
+Use `crop_image` or `create_contact_sheet` for `operation`. The parent directory
+must exist. The server checks for a conflict and tests publication with temporary
+names in that directory. It removes its probes and leaves the requested path
+untouched. A successful result includes `publishable: true` and `extension: ".png"`.
+It cannot reserve the name, predict a lock, or guarantee enough free space.
+
 ### `crop_image`
 
 Use this when you know the rectangle to extract. Supply zero-based `left` and `top` (0–16,383), plus `width` and `height`. Coordinates refer to the oriented image. Returns PNG. The rectangle must fit within the source and the output limits.
@@ -149,7 +165,19 @@ Use this when the next system requires an untagged image. Returns PNG without th
 
 ### `create_contact_sheet`
 
-Use this when you need to review images in one grid. Supply 1–32 explicit `input_paths` and a PNG `output_file`. First pages go in lexicographic path order. Tiles fit without enlargement on an opaque sRGB sheet. `columns` defaults to 4 (1–8), `tile_width` and `tile_height` to 256 (16–1024), `spacing` to 4 (0–32), and `background` to `white`. The combined input limit is 40 million pixels. A grid beyond the shared output limits fails.
+For an ordered selection, keep one slot per occurrence. Use `null` for a retired
+slot. The server fills that tile with black without opening a source. Optional
+`tile_ids` draw unique numbers from 1 to 99999 at the top left. Supply a null
+ID only for a null input. IDs require tiles at least 48 pixels wide. Labels and
+redactions both require `order: "given"`. Choose PNG thumbnails for HEIC after
+checking decoder support. Direct HEIC input is unsupported for contact sheets.
+
+```json
+{"name":"create_contact_sheet","arguments":{"input_paths":["z.png",null,"a.png"],"order":"given","tile_ids":[12,null,3],"columns":2,"output_file":"selection.png"}}
+```
+
+
+Use this when you need to review images in one grid. Supply 1–32 explicit `input_paths` and a PNG `output_file`. First pages go in lexicographic path order by default. Set `order` to `given` to keep occurrence order. Tiles fit without enlargement on an opaque sRGB sheet. `columns` defaults to 4 (1–8), `tile_width` and `tile_height` to 256 (16–1024), `spacing` to 4 (0–32), and `background` to `white`. The combined input limit is 40 million pixels. A grid beyond the shared output limits fails.
 
 ```json
 {"name":"create_contact_sheet","arguments":{"input_paths":["photos/a.jpg","photos/z.png"],"output_file":"review/sheet.png","columns":2}}
