@@ -313,6 +313,10 @@ class TiledTiff(ImageOutput):
         return value
 
 
+class ListRoots(StrictModel):
+    """List currently authorized local input and output roots."""
+
+
 class Capabilities(StrictModel):
     """Probe installed decoders with small synthetic fixtures."""
 
@@ -331,6 +335,7 @@ class Verify(ImageInput):
 TOOLS = {
     "recover_preview": Recovery,
     "capabilities": Capabilities,
+    "list_roots": ListRoots,
     "verify_decode": Verify,
     "get_info": Info,
     "convert_image": Convert,

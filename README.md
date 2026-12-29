@@ -6,7 +6,7 @@ See the [tool reference](docs/tool-reference.md) for all methods, supported form
 
 ## Example requests
 
-Each JSON block gives the MCP tool name and arguments. Paths are relative to the input and output roots.
+Each JSON block gives the MCP tool name and arguments. These examples use paths relative to the input and output roots.
 
 Resize a 320 × 160 image **to** 75 percent to get 240 × 120. To reduce it **by** 75 percent, use `scale_percent: 25` to get 80 × 40.
 
@@ -38,7 +38,7 @@ mkdir -p "$VIPS_IMAGE_ROOT/images" "$VIPS_IMAGE_ROOT/exports"
 VIPS_MCP_INPUT_ROOT="$VIPS_IMAGE_ROOT/images" VIPS_MCP_OUTPUT_ROOT="$VIPS_IMAGE_ROOT/exports" .venv/bin/python server.py
 ```
 
-Configure the MCP client to launch the server. Use the absolute path to the virtual environment's Python as the command and the absolute path to `server.py` as its argument. Set `VIPS_MCP_INPUT_ROOT` and `VIPS_MCP_OUTPUT_ROOT` in the client configuration. Each root defaults to the server's working directory. On Windows, use `.venv/Scripts/python.exe` for the command.
+Configure the MCP client to launch the server. Use the absolute path to the virtual environment's Python as the command and the absolute path to `server.py` as its argument. Set `VIPS_MCP_INPUT_ROOT` and `VIPS_MCP_OUTPUT_ROOT` to restrict access to specific directories. Omit them to use the standard local roots and start relative paths at your home directory. On Windows, use `.venv/Scripts/python.exe` for the command.
 
 ## Run in Docker
 
@@ -73,3 +73,30 @@ Provide the workflow, a small synthetic fixture or steps to create it, and the e
 Some ideas here were taken from [Ponytail](https://github.com/DietrichGebert/ponytail) with great gratitude.
 
 [MIT license](LICENSE)
+
+## Local storage
+
+Use `list_roots()` to discover the permitted input and output directories.
+Relative paths start at the user profile unless the host sets narrower roots.
+Pass absolute local paths or set `input_root` and `output_root` for one call.
+A selected directory must exist. It restricts absolute paths on that call too.
+Use paths native to the server. Use forward slashes under WSL.
+
+The defaults include local temporary directories, AppData and mounted removable
+or USB storage. The server checks mounts again on the next call. It does not mount
+devices. A directory under /media or a non-system drive letter alone grants no access.
+Network shares, mapped drives, redirecting Windows reparse points, system files
+and known credential locations are denied. Keep the workspace free of concurrent
+writers. These checks do not isolate the process from other local programs.
+
+- Set `include_hidden=true` for hidden items. Protected paths stay blocked.
+- Set `allow_appdata_write=true` for AppData destinations outside temporary folders.
+- Set `allow_hydration=true` only for exact online-only files. The limit is 256 MiB
+  of declared file sizes per request. Scans do not hydrate placeholder files.
+- To enable Windows paths in WSL, the host sets `MCP_WSL_WINDOWS_PYTHON` to an
+  absolute WSL path to a trusted native Windows Python 3 executable. The server
+  queries local drive types and Windows attributes through that interpreter.
+  If the probe fails, Windows paths remain unavailable.
+
+The versioned policy ships as `mcp_fs_policy.py` and `mcp_windows.py` with a shared
+conformance suite. Keep these files identical across the six repositories.

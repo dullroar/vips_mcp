@@ -12,7 +12,7 @@ from test_stdio import with_server
 INPUT = {"input_path": "source.png", "output_file": "out.png"}
 SCHEMAS = {
     "recover_preview": {"width", "acknowledge_partial"},
-    "capabilities": set(), "verify_decode": {"input_path", "page_index"},
+    "list_roots": set(), "capabilities": set(), "verify_decode": {"input_path", "page_index"},
     "get_info": {"input_path", "page_index"},
     "convert_image": {"output_format", "webp_mode", "profile", "background"},
     "resize_image": {"scale_percent", "fit"},
@@ -49,11 +49,17 @@ class ContractTest(unittest.IsolatedAsyncioTestCase):
             for name, fields in SCHEMAS.items():
                 with self.subTest(name=name):
                     common = {"input_path", "output_file", "page_index"}
-                    if name in {"capabilities", "verify_decode", "get_info", "prepare_image_batch", "create_contact_sheet",
+                    if name in {"list_roots", "capabilities", "verify_decode", "get_info", "prepare_image_batch", "create_contact_sheet",
                                 "image_histogram", "make_image_pyramid", "split_channels"}:
                         common = set()
+                    if name not in {"list_roots", "capabilities"}:
+                        common.update({"input_root", "output_root", "include_hidden",
+                                       "allow_hydration", "allow_appdata_write"})
                     self.assertEqual(set(tools[name]["properties"]), common | fields)
                     self.assertIs(tools[name]["additionalProperties"], False)
+            roots = await session.call_tool("list_roots", {})
+            self.assertFalse(roots.isError, roots)
+            self.assertIn(work, roots.structuredContent["input_roots"])
             self.assertEqual(
                 tools["convert_image"]["properties"]["output_format"]["enum"],
                 ["jpeg", "png", "webp"],
@@ -155,7 +161,7 @@ class FilesystemContractTest(unittest.IsolatedAsyncioTestCase):
             ({"input_path": value}, "invalid_input")
             for value in ("", "../outside.png", "/source.png", "https://example.org/a.png",
                           "source.png[page=2]", "a\\source.png", "source.png\0",
-                          str(self.inputs / "source.png"), "é" * 257, "escape.png")
+                          str(self.work / "outside.png"), "é" * 257, "escape.png")
         ]
         cases += [
             ({"input_path": "document.png"}, "unsupported_capability"),
@@ -173,6 +179,39 @@ class FilesystemContractTest(unittest.IsolatedAsyncioTestCase):
             worker.assert_not_called()
         self.assertEqual((self.outputs / "existing.png").read_bytes(), b"Keep this file.")
         self.assertFalse((self.work / "new.png").exists())
+
+    async def test_scoped_absolute_paths_and_hidden_batch(self):
+        album = self.inputs / "album"
+        exports = self.outputs / "exports"
+        album.mkdir()
+        exports.mkdir()
+        self.image("album/visible.png")
+        self.image("album/.hidden.png")
+        self.image("other.png")
+        options = {"input_root": str(album), "output_root": str(exports)}
+        request = {**options, "input_directory": ".", "output_directory": ".",
+                   "dry_run": False, "recipe": {"output_format": "png"}}
+        response = await mcp.call_tool("prepare_image_batch", request)
+        self.assertFalse(response.isError, response)
+        self.assertEqual([item.name for item in exports.iterdir()], ["visible.png"])
+        absolute = {"input_path": str(album / ".hidden.png")}
+        self.assertTrue((await mcp.call_tool("get_info", absolute)).isError)
+        explicit = await mcp.call_tool("get_info", {**absolute, "include_hidden": True})
+        self.assertFalse(explicit.isError, explicit)
+        with patch("mcp_tools.boundary.invoke_worker") as worker:
+            wrong = str(self.inputs / "other.png")
+            for tool, args in [
+                ("get_info", {"input_path": wrong}),
+                ("get_info", {**absolute, "include_hidden": "true"}),
+                ("compose_overlay", {"input_path": "visible.png", "overlay_path": wrong, "output_file": "o.png"}),
+                ("create_contact_sheet", {"input_paths": ["visible.png", wrong], "output_file": "sheet.png"}),
+                ("resize_image", {"input_path": "visible.png", "scale_percent": 50,
+                                  "output_file": str(self.outputs / "elsewhere.png")}),
+            ]:
+                with self.subTest(tool=tool):
+                    self.assertTrue((await mcp.call_tool(tool, {**options, **args})).isError)
+            worker.assert_not_called()
+        self.assertFalse((await mcp.call_tool("get_info", {"input_path": wrong})).isError)
 
     async def test_batch_orders_one_directory_and_keeps_per_file_errors(self):
         self.image("z.png")
