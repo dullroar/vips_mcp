@@ -2,6 +2,7 @@
 
 import argparse
 import json
+from importlib.metadata import version as package_version
 
 import anyio
 from mcp import types
@@ -59,7 +60,7 @@ class VipsMCP(MCPServer):
         )
 
 
-mcp = VipsMCP("libvips Image Processing Server")
+mcp = VipsMCP("libvips Image Processing Server", version=package_version("mcp"))
 
 
 if __name__ == "__main__":

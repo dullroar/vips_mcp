@@ -38,7 +38,8 @@ async def with_server(directory, check):
     )
     async with stdio_client(params) as (read, write):
         async with ClientSession(read, write) as session:
-            await session.initialize()
+            info = await session.initialize()
+            assert info.server_info.version, "Missing implementation version"
             await check(session)
 
 
