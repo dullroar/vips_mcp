@@ -48,7 +48,7 @@ class ContractTest(unittest.IsolatedAsyncioTestCase):
     async def test_stdio_discovery_and_rejection(self):
         async def check(session):
             catalog = (await session.list_tools()).tools
-            tools = {tool.name: tool.inputSchema for tool in catalog}
+            tools = {tool.name: tool.input_schema for tool in catalog}
             for tool in catalog:
                 if tool.name in {"crop_image", "create_contact_sheet"}:
                     self.assertIn(".png", tool.description)
@@ -65,8 +65,8 @@ class ContractTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(set(tools[name]["properties"]), common | fields)
                     self.assertIs(tools[name]["additionalProperties"], False)
             roots = await session.call_tool("list_roots", {})
-            self.assertFalse(roots.isError, roots)
-            self.assertIn(work, roots.structuredContent["input_roots"])
+            self.assertFalse(roots.is_error, roots)
+            self.assertIn(work, roots.structured_content["input_roots"])
             self.assertEqual(
                 tools["convert_image"]["properties"]["output_format"]["enum"],
                 ["jpeg", "png", "webp"],
@@ -82,8 +82,8 @@ class ContractTest(unittest.IsolatedAsyncioTestCase):
                 ("resize_image", {**INPUT, "scale_percent": 50, "extra_args": []}, "invalid_input"),
             ):
                 result = await session.call_tool(name, args)
-                self.assertTrue(result.isError)
-                self.assertEqual(result.structuredContent["code"], code)
+                self.assertTrue(result.is_error)
+                self.assertEqual(result.structured_content["code"], code)
 
         with tempfile.TemporaryDirectory() as work:
             await asyncio.wait_for(with_server(work, check), timeout=30)
@@ -135,8 +135,8 @@ class ContractTest(unittest.IsolatedAsyncioTestCase):
             for name, args in cases:
                 with self.subTest(name=name, args=args):
                     response = await mcp.call_tool(name, args)
-                    self.assertTrue(response.isError)
-                    self.assertEqual(response.structuredContent["code"], "invalid_input")
+                    self.assertTrue(response.is_error)
+                    self.assertEqual(response.structured_content["code"], "invalid_input")
             job.assert_not_called()
 
 
@@ -185,8 +185,8 @@ class FilesystemContractTest(unittest.IsolatedAsyncioTestCase):
             for changes, code in cases:
                 with self.subTest(changes=changes):
                     result = await mcp.call_tool("resize_image", {**INPUT, "scale_percent": 75, **changes})
-                    self.assertTrue(result.isError)
-                    self.assertEqual(result.structuredContent["code"], code)
+                    self.assertTrue(result.is_error)
+                    self.assertEqual(result.structured_content["code"], code)
             worker.assert_not_called()
         self.assertEqual((self.outputs / "existing.png").read_bytes(), b"Keep this file.")
         self.assertFalse((self.work / "new.png").exists())
@@ -203,12 +203,12 @@ class FilesystemContractTest(unittest.IsolatedAsyncioTestCase):
         request = {**options, "input_directory": ".", "output_directory": ".",
                    "dry_run": False, "recipe": {"output_format": "png"}}
         response = await mcp.call_tool("prepare_image_batch", request)
-        self.assertFalse(response.isError, response)
+        self.assertFalse(response.is_error, response)
         self.assertEqual([item.name for item in exports.iterdir()], ["visible.png"])
         absolute = {"input_path": str(album / ".hidden.png")}
-        self.assertTrue((await mcp.call_tool("get_info", absolute)).isError)
+        self.assertTrue((await mcp.call_tool("get_info", absolute)).is_error)
         explicit = await mcp.call_tool("get_info", {**absolute, "include_hidden": True})
-        self.assertFalse(explicit.isError, explicit)
+        self.assertFalse(explicit.is_error, explicit)
         with patch("mcp_tools.boundary.invoke_worker") as worker:
             wrong = str(self.inputs / "other.png")
             for tool, args in [
@@ -220,9 +220,9 @@ class FilesystemContractTest(unittest.IsolatedAsyncioTestCase):
                                   "output_file": str(self.outputs / "elsewhere.png")}),
             ]:
                 with self.subTest(tool=tool):
-                    self.assertTrue((await mcp.call_tool(tool, {**options, **args})).isError)
+                    self.assertTrue((await mcp.call_tool(tool, {**options, **args})).is_error)
             worker.assert_not_called()
-        self.assertFalse((await mcp.call_tool("get_info", {"input_path": wrong})).isError)
+        self.assertFalse((await mcp.call_tool("get_info", {"input_path": wrong})).is_error)
 
     async def test_mcp_35_scoped_inspection_and_preflight(self):
         album = self.inputs / "album"
@@ -233,7 +233,7 @@ class FilesystemContractTest(unittest.IsolatedAsyncioTestCase):
             args = {"input_root": str(root)}
             for value in (absolute, path, path.replace("photo", "*")):
                 result = await mcp.call_tool("get_info", {**args, "input_path": value})
-                data = result.structuredContent
+                data = result.structured_content
                 item = data["results"][0] if "*" in value else data
                 self.assertEqual((item["input_root"], item["input_path"]), (str(root), path))
         request = {"input_paths": [absolute, "photo.png"], "input_root": str(album),
@@ -241,9 +241,9 @@ class FilesystemContractTest(unittest.IsolatedAsyncioTestCase):
         (self.outputs / "review-0001.png").write_bytes(b"keep")
         with patch("mcp_tools.boundary.invoke_worker") as worker:
             small = await mcp.call_tool("review_images", {**request, "max_input_bytes": 1})
-            self.assertEqual([r["code"] for r in small.structuredContent["results"]], ["invalid_input"] * 2)
+            self.assertEqual([r["code"] for r in small.structured_content["results"]], ["invalid_input"] * 2)
             worker.assert_not_called()
-        reply = (await mcp.call_tool("review_images", request)).structuredContent
+        reply = (await mcp.call_tool("review_images", request)).structured_content
         first, second = reply["results"]
         self.assertEqual(first["code"], "conflict")
         self.assertEqual(second["status"], "ok")
@@ -255,15 +255,15 @@ class FilesystemContractTest(unittest.IsolatedAsyncioTestCase):
         args = {"operation": "crop_image", "output_file": "crop.png"}
         with patch("mcp_tools.boundary.invoke_worker") as worker:
             result = await mcp.call_tool("preflight_publish", args)
-            self.assertTrue(result.structuredContent["publishable"], result)
+            self.assertTrue(result.structured_content["publishable"], result)
             self.assertEqual(list(self.outputs.iterdir()), [])
             with patch("mcp_tools.boundary.os.link", side_effect=PermissionError(13, "locked")):
                 locked = await mcp.call_tool("preflight_publish", args)
-            self.assertEqual(locked.structuredContent["code"], "permission_denied")
+            self.assertEqual(locked.structured_content["code"], "permission_denied")
             self.assertEqual(list(self.outputs.iterdir()), [])
             (self.outputs / "crop.png").write_bytes(b"keep")
             conflict = await mcp.call_tool("preflight_publish", args)
-            self.assertEqual(conflict.structuredContent["code"], "conflict")
+            self.assertEqual(conflict.structured_content["code"], "conflict")
             self.assertEqual((self.outputs / "crop.png").read_bytes(), b"keep")
             for tool, values in [
                 ("preflight_publish", {"operation": "create_contact_sheet"}),
@@ -271,12 +271,12 @@ class FilesystemContractTest(unittest.IsolatedAsyncioTestCase):
                 ("crop_image", {"input_path": "a.png", "width": 1, "height": 1, "left": 0, "top": 0}),
             ]:
                 rejected = await mcp.call_tool(tool, {**values, "output_file": "out.jpg"})
-                self.assertEqual(rejected.structuredContent["code"], "invalid_input")
-                self.assertIn(".png", rejected.structuredContent["message"])
+                self.assertEqual(rejected.structured_content["code"], "invalid_input")
+                self.assertIn(".png", rejected.structured_content["message"])
             (self.inputs / "raw.heic").write_bytes(b"\0\0\0\x20ftypheic")
             heic = await mcp.call_tool("create_contact_sheet", {
                 "input_paths": ["raw.heic"], "output_file": "sheet.png"})
-            self.assertEqual(heic.structuredContent["code"], "unsupported_capability")
+            self.assertEqual(heic.structured_content["code"], "unsupported_capability")
             worker.assert_not_called()
 
     async def test_batch_orders_one_directory_and_keeps_per_file_errors(self):
@@ -286,7 +286,7 @@ class FilesystemContractTest(unittest.IsolatedAsyncioTestCase):
         result = await mcp.call_tool(
             "resize_image", {"input_path": "*.png", "output_file": "resized", "scale_percent": 75}
         )
-        data = result.structuredContent
+        data = result.structured_content
         self.assertEqual(data["status"], "partial")
         self.assertEqual([item["input_path"] for item in data["results"]], ["a.png", "b.png", "z.png"])
         self.assertEqual(data["results"][1]["code"], "unsupported_capability")
@@ -301,16 +301,16 @@ class FilesystemContractTest(unittest.IsolatedAsyncioTestCase):
             result = await mcp.call_tool("thumbnail", {
                 "input_path": "inbox/0/*", "width": 10, "output_file": out,
             })
-            self.assertEqual(result.structuredContent["status"], "ok", result)
+            self.assertEqual(result.structured_content["status"], "ok", result)
             self.assertTrue((self.outputs / out / "has spaces.png").is_file())
         for name in ("CON.txt", "com1.png", "folder/*/foo", "x/../y", "NUL", "x.png[page=2]"):
             result = await mcp.call_tool("get_info", {"input_path": name})
-            self.assertTrue(result.isError, name)
+            self.assertTrue(result.is_error, name)
         with patch("mcp_tools.boundary.os.link", side_effect=PermissionError(13, "denied")):
             result = await mcp.call_tool("thumbnail", {
                 "input_path": "inbox/0/has spaces.png", "width": 9, "output_file": "denied.png",
             })
-        self.assertIn("permissions", result.structuredContent["message"])
+        self.assertIn("permissions", result.structured_content["message"])
         self.assertFalse((self.outputs / "denied.png").exists())
 
     async def test_batch_count_and_collision_preflight(self):
@@ -319,11 +319,11 @@ class FilesystemContractTest(unittest.IsolatedAsyncioTestCase):
         with patch("mcp_tools.boundary.invoke_worker") as worker:
             args = {"input_path": "*", "output_file": "converted", "output_format": "png"}
             collision = await mcp.call_tool("convert_image", args)
-            self.assertEqual(collision.structuredContent["code"], "conflict")
+            self.assertEqual(collision.structured_content["code"], "conflict")
             for index in range(31):
                 (self.inputs / f"{index}.png").touch()
             count = await mcp.call_tool("convert_image", args)
-            self.assertEqual(count.structuredContent["code"], "invalid_input")
+            self.assertEqual(count.structured_content["code"], "invalid_input")
             worker.assert_not_called()
 
     async def test_recipe_directory_paths_and_file_limit_before_native_dispatch(self):
@@ -334,12 +334,12 @@ class FilesystemContractTest(unittest.IsolatedAsyncioTestCase):
         }
         with patch("mcp_tools.boundary.invoke_worker") as worker:
             escape = await mcp.call_tool("prepare_image_batch", request)
-            self.assertEqual(escape.structuredContent["code"], "invalid_input")
+            self.assertEqual(escape.structured_content["code"], "invalid_input")
             request["output_directory"] = "preview"
             for index in range(33):
                 (self.inputs / f"{index}.png").write_bytes(b"\x89PNG\r\n\x1a\n")
             count = await mcp.call_tool("prepare_image_batch", request)
-            self.assertEqual(count.structuredContent["code"], "invalid_input")
+            self.assertEqual(count.structured_content["code"], "invalid_input")
             worker.assert_not_called()
         self.assertFalse((self.outputs / "preview").exists())
 
@@ -349,18 +349,18 @@ class FilesystemContractTest(unittest.IsolatedAsyncioTestCase):
         with patch("mcp_tools.boundary.MAX_SOURCE_BYTES", 30):
             with patch("mcp_tools.boundary.invoke_worker") as worker:
                 result = await mcp.call_tool("resize_image", args)
-                self.assertEqual(result.structuredContent["code"], "invalid_input")
+                self.assertEqual(result.structured_content["code"], "invalid_input")
                 worker.assert_not_called()
         with patch("mcp_tools.boundary.MAX_BATCH_PIXELS", 1000):
             result = await mcp.call_tool("resize_image", args)
-            self.assertEqual(result.structuredContent["code"], "invalid_input")
+            self.assertEqual(result.structured_content["code"], "invalid_input")
         with patch("mcp_tools.boundary.MAX_OUTPUT_BYTES", 32):
             result = await mcp.call_tool("resize_image", args)
-            self.assertEqual(result.structuredContent["code"], "invalid_input")
+            self.assertEqual(result.structured_content["code"], "invalid_input")
         timeout = subprocess.TimeoutExpired("worker", 30)
         with patch("mcp_tools.boundary.subprocess.run", side_effect=timeout):
             result = await mcp.call_tool("resize_image", args)
-            self.assertEqual(result.structuredContent["code"], "native_failure")
+            self.assertEqual(result.structured_content["code"], "native_failure")
         self.assertEqual(list(self.outputs.iterdir()), [])
 
     async def test_existing_output_created_after_preflight_is_preserved(self):
@@ -375,6 +375,6 @@ class FilesystemContractTest(unittest.IsolatedAsyncioTestCase):
 
         with patch("mcp_tools.boundary.invoke_worker", side_effect=race):
             response = await mcp.call_tool("resize_image", {**INPUT, "scale_percent": 75})
-        self.assertEqual(response.structuredContent["code"], "conflict")
+        self.assertEqual(response.structured_content["code"], "conflict")
         self.assertEqual((self.outputs / "out.png").read_bytes(), b"Keep this file.")
         self.assertEqual(sorted(p.name for p in self.outputs.iterdir()), ["out.png"])
