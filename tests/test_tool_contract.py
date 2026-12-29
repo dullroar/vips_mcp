@@ -12,6 +12,7 @@ from test_stdio import with_server
 INPUT = {"input_path": "source.png", "output_file": "out.png"}
 SCHEMAS = {
     "recover_preview": {"width", "acknowledge_partial"},
+    "preflight_publish": {"output_file", "operation"},
     "list_roots": set(), "capabilities": set(), "verify_decode": {"input_path", "page_index"},
     "get_info": {"input_path", "page_index"},
     "convert_image": {"output_format", "webp_mode", "profile", "background"},
@@ -25,7 +26,7 @@ SCHEMAS = {
     "convert_color_profile": {"profile"},
     "strip_icc": set(),
     "create_contact_sheet": {"input_paths", "output_file", "columns", "tile_width", "tile_height",
-                             "spacing", "background"},
+                             "spacing", "background", "order", "tile_ids"},
     "compose_overlay": {"overlay_path", "anchor", "inset", "opacity_percent"},
     "flatten_alpha": {"background"},
     "trim_border": {"background", "threshold", "min_width", "min_height"},
@@ -44,12 +45,16 @@ SCHEMAS = {
 class ContractTest(unittest.IsolatedAsyncioTestCase):
     async def test_stdio_discovery_and_rejection(self):
         async def check(session):
-            tools = {tool.name: tool.inputSchema for tool in (await session.list_tools()).tools}
+            catalog = (await session.list_tools()).tools
+            tools = {tool.name: tool.inputSchema for tool in catalog}
+            for tool in catalog:
+                if tool.name in {"crop_image", "create_contact_sheet"}:
+                    self.assertIn(".png", tool.description)
             self.assertEqual(set(tools), set(SCHEMAS))
             for name, fields in SCHEMAS.items():
                 with self.subTest(name=name):
                     common = {"input_path", "output_file", "page_index"}
-                    if name in {"list_roots", "capabilities", "verify_decode", "get_info", "prepare_image_batch", "create_contact_sheet",
+                    if name in {"list_roots", "preflight_publish", "capabilities", "verify_decode", "get_info", "prepare_image_batch", "create_contact_sheet",
                                 "image_histogram", "make_image_pyramid", "split_channels"}:
                         common = set()
                     if name not in {"list_roots", "capabilities"}:
@@ -212,6 +217,34 @@ class FilesystemContractTest(unittest.IsolatedAsyncioTestCase):
                     self.assertTrue((await mcp.call_tool(tool, {**options, **args})).isError)
             worker.assert_not_called()
         self.assertFalse((await mcp.call_tool("get_info", {"input_path": wrong})).isError)
+
+    async def test_mcp_29_publish_preflight(self):
+        args = {"operation": "crop_image", "output_file": "crop.png"}
+        with patch("mcp_tools.boundary.invoke_worker") as worker:
+            result = await mcp.call_tool("preflight_publish", args)
+            self.assertTrue(result.structuredContent["publishable"], result)
+            self.assertEqual(list(self.outputs.iterdir()), [])
+            with patch("mcp_tools.boundary.os.link", side_effect=PermissionError(13, "locked")):
+                locked = await mcp.call_tool("preflight_publish", args)
+            self.assertEqual(locked.structuredContent["code"], "permission_denied")
+            self.assertEqual(list(self.outputs.iterdir()), [])
+            (self.outputs / "crop.png").write_bytes(b"keep")
+            conflict = await mcp.call_tool("preflight_publish", args)
+            self.assertEqual(conflict.structuredContent["code"], "conflict")
+            self.assertEqual((self.outputs / "crop.png").read_bytes(), b"keep")
+            for tool, values in [
+                ("preflight_publish", {"operation": "create_contact_sheet"}),
+                ("create_contact_sheet", {"input_paths": ["a.png"]}),
+                ("crop_image", {"input_path": "a.png", "width": 1, "height": 1, "left": 0, "top": 0}),
+            ]:
+                rejected = await mcp.call_tool(tool, {**values, "output_file": "out.jpg"})
+                self.assertEqual(rejected.structuredContent["code"], "invalid_input")
+                self.assertIn(".png", rejected.structuredContent["message"])
+            (self.inputs / "raw.heic").write_bytes(b"\0\0\0\x20ftypheic")
+            heic = await mcp.call_tool("create_contact_sheet", {
+                "input_paths": ["raw.heic"], "output_file": "sheet.png"})
+            self.assertEqual(heic.structuredContent["code"], "unsupported_capability")
+            worker.assert_not_called()
 
     async def test_batch_orders_one_directory_and_keeps_per_file_errors(self):
         self.image("z.png")
