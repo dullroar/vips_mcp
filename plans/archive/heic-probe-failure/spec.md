@@ -14,7 +14,7 @@ state across requests.
 
 The `review_decoder` docstring in `mcp_tools/boundary.py` documents one check
 after authorization. The owner confirmed that a failed attempt counts.
-The [tool reference](../../docs/tool-reference.md) describes the earlier retry
+The [tool reference](../../../docs/tool-reference.md) describes the earlier retry
 behavior. Update it when the implementation passes.
 
 For two eligible HEIC rows, force the first decoder check to fail with
