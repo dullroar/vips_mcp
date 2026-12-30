@@ -190,3 +190,52 @@ class SparseReview(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual((row["width"], row["height"]), (24, 16))
                 else:
                     self.assertEqual(row["reason"], "decoder_unavailable")
+
+
+class ArchiveImages(unittest.TestCase):
+    def test_bitmap_and_portable_graymap_to_tiff(self):
+        from PIL import Image
+        from mcp_tools.boundary import run_job
+        from mcp_tools.contracts import Convert
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+            os.environ, VIPS_MCP_INPUT_ROOT=tmp, VIPS_MCP_OUTPUT_ROOT=tmp,
+        ):
+            for suffix, mode in (("bmp", "RGB"), ("pgm", "L")):
+                source = Path(tmp) / ("image." + suffix)
+                Image.new(mode, (43, 29), "white").save(source, "BMP" if suffix == "bmp" else "PPM")
+                out = source.name + ".tif"
+                result = run_job("convert_image", Convert(input_path=source.name, output_file=out,
+                                                          output_format="tiff"))
+                self.assertEqual(result["status"], "ok", result)
+                with Image.open(Path(tmp) / out) as derivative:
+                    self.assertEqual(derivative.size, (43, 29))
+                    self.assertEqual(derivative.convert("RGB").getpixel((1, 1)), (255, 255, 255))
+
+    def test_gray_profile_thumbnail(self):
+        import ctypes as c
+        from ctypes.util import find_library
+        from mcp_tools.boundary import run_job
+        from mcp_tools.contracts import Thumbnail
+        cms = c.CDLL(find_library("lcms2"))
+        for name in ("cmsD50_xyY", "cmsBuildGamma", "cmsCreateGrayProfile"):
+            getattr(cms, name).restype = c.c_void_p
+        gamma = c.c_void_p(cms.cmsBuildGamma(None, c.c_double(2.2)))
+        profile = c.c_void_p(cms.cmsCreateGrayProfile(c.c_void_p(cms.cmsD50_xyY()), gamma))
+        buf = c.create_string_buffer(8192)
+        size = c.c_uint32(len(buf))
+        try:
+            self.assertTrue(cms.cmsSaveProfileToMem(profile, buf, c.byref(size)))
+        finally:
+            cms.cmsCloseProfile(profile)
+            cms.cmsFreeToneCurve(gamma)
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+            os.environ, VIPS_MCP_INPUT_ROOT=tmp, VIPS_MCP_OUTPUT_ROOT=tmp,
+        ):
+            image = pyvips.Image.black(64, 48).new_from_image(128).copy(interpretation="b-w")
+            image.set_type(pyvips.GValue.blob_type, "icc-profile-data", buf.raw[:int.from_bytes(buf.raw[:4], "big")])
+            image.jpegsave(str(Path(tmp) / "gray.jpg"))
+            result = run_job("thumbnail", Thumbnail(input_path="gray.jpg", output_file="small.png", width=32))
+            self.assertEqual(result["status"], "ok", result)
+            output = pyvips.Image.new_from_file(str(Path(tmp) / "small.png"))
+            self.assertEqual((output.width, output.height, output.bands), (32, 24, 3))
+            self.assertAlmostEqual(output.avg(), 128, delta=6)
