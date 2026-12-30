@@ -58,6 +58,36 @@ Use `docker` as the MCP client's command and pass the arguments from the `docker
 
 To test the Docker build and MCP stdio workflows, run `bash scripts/test_docker.sh` from the repository root. The gate uses worktree copies of indexed files. Stage new files before running it. The test container uses synthetic inputs and runs without network access.
 
+## Build a local photo archive
+
+Register each server you need as a separate stdio entry in the same MCP client.
+Use the [local setup](#run-over-local-stdio) for this server and the launch
+instructions in each linked project. The client coordinates the calls.
+Check the input and output roots on each server. Pass an output to another
+server only if that server can read the folder.
+
+Start with OneDrive files available offline, downloads from Google Photos
+and Google Docs, or local Google Takeout ZIP files. The servers do not sync
+cloud accounts.
+
+1. Use [archive_mcp](https://github.com/dullroar/archive_mcp) to inspect ZIPs,
+   review the extraction plan and verify the extracted files.
+2. Use [metadata_mcp](https://github.com/dullroar/metadata_mcp) to read capture
+   dates and orientation. Use [vips_mcp](https://github.com/dullroar/vips_mcp)
+   to preview a batch with `dry_run: true`. Check the results before you write
+   thumbnails. Use [ffmpeg_mcp](https://github.com/dullroar/ffmpeg_mcp) to make
+   preview frames for videos in the same collection.
+3. Use [pandoc_mcp](https://github.com/dullroar/pandoc_mcp) to convert a DOCX
+   album guide to Markdown. If the collection includes GPX tracks, use
+   [gpx_mcp](https://github.com/dullroar/gpx_mcp) to validate them and export
+   trip summaries to CSV.
+4. Use [mbox_mcp](https://github.com/dullroar/mbox_mcp) to inspect a limited
+   set of Google Takeout mail and export selected messages locally.
+
+Keep originals and the extraction ledger. Write derivatives to a separate
+folder. Check their dimensions and orientation with `get_info` and read back
+required metadata with `metadata_mcp`.
+
 ## Rule for consuming projects
 
 Add this paragraph to the consuming project's `AGENTS.md`.
