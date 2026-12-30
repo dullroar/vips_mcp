@@ -43,9 +43,9 @@ Do not duplicate a fact across layers. Correct its canonical source.
 ## Planned work (spec-driven)
 
 - Work only on a named plan in `plans/<plan>/` or an explicitly identified off-plan task. Copy [plans/for-each-plan/](./plans/for-each-plan/) to start a plan. Keep the goal and loop prompt in `goal.md`, the approach in `plan.md`, the requirements in `spec.md` and the steps in `steps/`.
-- Once its spec is approved, proceed through the steps without asking permission for routine work. Failed tests and dead ends inside scope: diagnose, repair, continue. Return to the user only for a new decision: contradictory requirements, scope expansion, or an action outside the spec's delegated authority.
-- Acceptance checks named in the spec are protected. Never weaken, skip or delete one to get green; if one cannot pass as written, escalate.
-- Parallel steps must have no dependency between them and no overlapping `touches`; if independence is uncertain, serialize. After parallel steps merge, run the spec's combined validation.
+- After spec approval, continue routine work without further permission. Diagnose and fix failures within scope. Ask for a decision if requirements conflict, scope expands or an action exceeds the spec's authority.
+- Every acceptance check in the spec is protected. Do not weaken, skip or delete a check. Escalate if a check cannot pass as written.
+- Run steps in parallel only when they have no dependency on each other and their `touches` do not overlap. If unsure, run them in sequence. After parallel steps merge, run the spec's combined validation.
 - A step is done only with recorded evidence. Keep status, evidence and resume notes in the step file. Keep logs, locks and other runtime files outside the repository.
 - Retiring a rule, correcting documentation, and tolerating a known violation are different outcomes; record which one. See the [spec template](./plans/for-each-plan/spec.md).
 

@@ -28,7 +28,7 @@ Make a square catalog thumbnail with an attention crop.
 
 ## Run over local stdio
 
-Install Python 3.10 or later and libvips with its command-line tools. Run these commands from the repository root on Linux or macOS.
+Use Python 3.11 or later for MCP 2.4.1. Install libvips for the `pyvips` worker. The [backend checks](docs/backend-notes.md#build-and-sources) also use the libvips command-line tools. Run these commands from the repository root on Linux or macOS.
 
 ```sh
 python3 -m venv .venv

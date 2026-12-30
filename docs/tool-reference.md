@@ -8,11 +8,11 @@ For setup and a batch recipe, see the [README](../README.md). Each example below
 
 ## Shared inputs and limits
 
-- Call `list_roots` with no arguments to see available local directories. Use an absolute local path or a path relative to your home directory. Set `input_root` and `output_root` to narrow the directories for one call. These limits apply to all tiles, overlays and generated outputs.
+- Call `list_roots` with no arguments to see available local directories. Relative paths start at your home directory unless the host sets `VIPS_MCP_INPUT_ROOT` or `VIPS_MCP_OUTPUT_ROOT`. Set `input_root` or `output_root` to select a narrower base for one call. Absolute paths must also stay within the selected roots. These limits apply to all tiles, overlays and generated outputs.
 - `include_hidden`, `allow_hydration` and `allow_appdata_write` default to `false`. See the [README](../README.md) for the local storage policy.
 - Supply `input_path` and, for image exports, `output_file`. The batch recipe, contact sheet, pyramid, and channel export have their own path fields. Each path can use up to 512 UTF-8 bytes. The server rejects parent traversal, URI schemes, native filename options, and links that escape a root.
 - Use `page_index` from 0 to 31, with default 0, for tools that take `input_path`. `extract_page` requires an explicit index. The server selects one page from TIFF, GIF, or WebP. The contact sheet and recipe use the first page. Geometry uses the displayed orientation.
-- The supported inputs are JPEG, PNG, WebP, classic TIFF, and GIF. Transforms use 8-bit grayscale or RGB, with optional alpha. Inspection can report other layouts in supported formats. Each input is limited to 64 MiB, 16,384 pixels per axis, 40 million pixels per selected page, and 32 pages or frames.
+- General inputs are JPEG, PNG, WebP, classic TIFF and GIF. For HEIC, check [decoder support](#decoder-evidence) before using `get_info`, `verify_decode`, `thumbnail` or `review_images`. Transforms use 8-bit grayscale or RGB, with optional alpha. Inspection can report other layouts in supported formats. Each input is limited to 64 MiB, 16,384 pixels per axis, 40 million pixels per selected page, and 32 pages or frames.
 - Use integer pixel dimensions from 1 to 8192 for general size fields. Single-image outputs are limited to 8192 pixels per axis and 40 million pixels. Each job is limited to 512 MiB of scratch space and 256 MiB of published outputs, with at most 128 MiB per output image. The server allows two active jobs, with up to 30 seconds per file and 120 seconds per job.
 - A background is `"black"`, `"white"`, or an RGB array of three integers from 0 to 255. `pad_image` also accepts `"transparent"`. The server validates types and rejects unknown fields.
 - Transform outputs use `.png` unless the tool specifies another format. Output metadata can change. See the [backend notes](backend-notes.md#shared-adapter-contract) for codec settings, color behavior, and resource budgets.
@@ -40,10 +40,11 @@ A batch returns `results` with one entry per matched input, including its `input
 - MCP-21. Call `capabilities` with no arguments. Check each synthetic pixel decode.
   A loader alone does not prove HEVC support. Optional local HEIC preview
   requires `pillow-heif==1.9.0` in the worker environment and the setting
-  `VIPS_MCP_HEIF_FALLBACK=pillow-heif`. With that setting the worker selects
-  this decoder for HEIC. It uses the oriented primary image only. Check the
-  source depth and lossy intermediate flag. Auxiliary images and unsupported
-  layouts are excluded. HEIC supports only inspection, verification and thumbnails.
+  `VIPS_MCP_HEIF_FALLBACK=pillow-heif`. With that setting, `get_info`,
+  `verify_decode` and `thumbnail` use this decoder for HEIC. It uses the
+  oriented primary image only. Check `source_depth` and `lossy_intermediate`.
+  The decoder excludes auxiliary images and unsupported layouts.
+  HEIC supports only inspection, verification and thumbnails.
 - MCP-22. Use a final-component pattern such as `inbox/0/*` with
   `thumbnail`. Both `out` and `out/` name a batch destination. Contact sheets
   require explicit paths. Separate path syntax from literal device filenames.
@@ -72,15 +73,21 @@ Use the same pair to match results from `review_images`.
 
 ### `review_images`
 
-The first accepted HEIC file triggers one synthetic decoder check per call.
-`heic_decoder` reports native and configured fallback results and the selected
-decoder. It is null if no HEIC reached this check. An authorized HEIC row
-includes the SHA-256 of the bytes read. Check `reason` for `decoder_unavailable`,
+The first accepted HEIC file triggers a synthetic decoder check. The server
+reuses the result for the rest of the call. If the worker fails before it
+returns a result, the next HEIC file can trigger another check.
+`heic_decoder` is null until a check completes. It reports `native`,
+`fallback_configured`, `fallback_decoded` and `selected`. The server prefers
+the configured `pillow-heif` decoder, then native `libvips`. If neither
+passes, `selected` is null.
+Use `source_sha256` to identify the HEIC bytes read for each processed row.
+Deferred rows and errors before decoding can lack a digest.
+Check `reason` for `decoder_unavailable`,
 `unsupported_profile`, `corrupt_source` or `decode_failed` (cause uncertain).
 A prior preview requires a separate host check of the occurrence and both
 digests. Never use one to bypass a denial or limit.
 
-Use MCP-35 to review 1–32 exact paths from different folders in request order.
+Supply 1–32 exact paths in review order. They can come from different folders.
 Use a separate output directory for each manifest. Do not use globs.
 The default `dry_run=true` checks paths, source sizes, output conflicts and
 thumbnail geometry without publishing. It can read source data. Set
