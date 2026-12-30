@@ -92,6 +92,55 @@ class Integrity(unittest.IsolatedAsyncioTestCase):
 
 
 class SparseReview(unittest.IsolatedAsyncioTestCase):
+    async def test_failed_heic_probe_is_limited_to_one_review(self):
+        from mcp_tools import boundary
+
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+            os.environ, VIPS_MCP_INPUT_ROOT=tmp, VIPS_MCP_OUTPUT_ROOT=tmp,
+        ):
+            root = Path(tmp)
+            (root / ".denied.heic").write_bytes(HEIC)
+            (root / "same.heic").write_bytes(HEIC)
+            pyvips.Image.black(40, 20, bands=3).jpegsave(str(root / "same.jpg"))
+            real = boundary.invoke_worker
+            probes = 0
+
+            def fail_first(scratch, payload, deadline):
+                nonlocal probes
+                if payload["operation"] != "capabilities":
+                    return real(scratch, payload, deadline)
+                probes += 1
+                if probes == 1:
+                    raise boundary.ToolError("native_failure", "The image worker did not complete.")
+                return {"formats": {"heic": "decode_unavailable"},
+                        "heic_fallback": {"configured": False, "decoded": False}}
+
+            with patch.object(boundary, "invoke_worker", side_effect=fail_first):
+                request = dict(input_paths=[".denied.heic"], output_directory="review")
+                denied_only = (await mcp.call_tool("review_images", request)).structured_content
+                self.assertEqual(probes, 0)
+                self.assertIsNone(denied_only["heic_decoder"])
+
+                request["input_paths"] += ["same.heic", "same.jpg", "same.heic"]
+                report = (await mcp.call_tool("review_images", request)).structured_content
+                self.assertEqual(probes, 1)
+                self.assertEqual(report["status"], "partial")
+                self.assertIsNone(report["heic_decoder"])
+                denied, first, jpeg, repeated = report["results"]
+                self.assertEqual(denied["code"], "invalid_input")
+                self.assertEqual(jpeg["status"], "ok")
+                for row in (first, repeated):
+                    self.assertEqual(row["status"], "error")
+                    self.assertEqual(row["code"], "native_failure")
+                    self.assertNotIn("reason", row)
+                    self.assertNotIn("source_sha256", row)
+
+                retry = (await mcp.call_tool("review_images", request)).structured_content
+                self.assertEqual(probes, 2)
+                self.assertIsNone(retry["heic_decoder"]["selected"])
+                for index in (1, 3):
+                    self.assertEqual(retry["results"][index]["reason"], "decoder_unavailable")
+
     async def test_heic_probe_once_and_denials(self):
         import hashlib
         from mcp_tools import boundary, worker

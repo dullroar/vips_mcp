@@ -417,15 +417,21 @@ def invoke_worker(scratch, payload, deadline):
 
 def review_decoder(state, deadline):
     """Probe a synthetic primary once, after an authorized HEIC snapshot."""
-    if not state:
+    if "report" not in state:
+        # A failed attempt leaves a null report. Do not retain the exception.
+        state["report"] = None
         with tempfile.TemporaryDirectory(prefix="vips-probe-") as work:
             caps = invoke_worker(Path(work), {"operation": "capabilities"}, deadline)
         native = caps["formats"]["heic"] == "decoded"
         fallback = caps["heic_fallback"]
         selected = "pillow-heif" if fallback["decoded"] else "libvips" if native else None
-        state.update(native=native, fallback_configured=fallback["configured"],
-                     fallback_decoded=fallback["decoded"], selected=selected)
-    return state["selected"]
+        state["report"] = {
+            "native": native, "fallback_configured": fallback["configured"],
+            "fallback_decoded": fallback["decoded"], "selected": selected,
+        }
+    if state["report"] is None:
+        raise ToolError("native_failure", "The HEIC decoder check failed.")
+    return state["report"]["selected"]
 
 
 def run_file(name, request, roots, source, destination, deadline, pixels_left, bytes_left,
@@ -626,7 +632,7 @@ def review_images(request, deadline):
     return {
         "status": "ok" if all(row["status"] == "ok" for row in rows) else "partial",
         "dry_run": request.dry_run, "output_root": str(out_root), "results": rows,
-        "heic_decoder": heic or None,
+        "heic_decoder": heic.get("report"),
         "next_index": next_index, "input_pixels": request.max_input_pixels - pixels_left,
         "reserved_input_bytes": request.max_input_bytes - input_left,
         "published_bytes": MAX_BATCH_BYTES - output_left,

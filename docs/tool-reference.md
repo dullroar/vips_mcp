@@ -73,10 +73,13 @@ Use the same pair to match results from `review_images`.
 
 ### `review_images`
 
-The first accepted HEIC file triggers a synthetic decoder check. The server
-reuses the result for the rest of the call. If the worker fails before it
-returns a result, the next HEIC file can trigger another check.
-`heic_decoder` is null until a check completes. It reports `native`,
+The first accepted HEIC file triggers one synthetic decoder check per call.
+Denied inputs never trigger a check. If the worker fails, each eligible HEIC
+row reports `native_failure` and `heic_decoder` stays null. Other formats
+can still succeed. A new call can try again.
+
+The server reuses a completed check for the rest of the call.
+`heic_decoder` reports `native`,
 `fallback_configured`, `fallback_decoded` and `selected`. The server prefers
 the configured `pillow-heif` decoder, then native `libvips`. If neither
 passes, `selected` is null.
