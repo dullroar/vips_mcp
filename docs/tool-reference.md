@@ -347,3 +347,17 @@ Use this when you need a tiled TIFF. Use `.tif` or `.tiff`. `tile_size` defaults
 | Rotate with `degrees` or flip with `direction: "both"` | Use the `rotation` enum. A 180-degree turn has the same geometry as flipping on both axes. |
 | Omit `output_file` or request arbitrary output formats | Supply a destination for exports. Use `convert_image` for JPEG, PNG, or WebP, or `make_tiled_tiff` for TIFF. Use `get_info` to inspect without exporting. |
 | Convert or resize a folder with repeated calls | Use `prepare_image_batch` to preview or apply one recipe. Use a bounded input glob for other tools with `input_path`. |
+
+## Archive variants
+
+Use `capabilities` for actual BMP, binary PGM/PPM and HEIC decoder results.
+BMP uses the Pillow BMP reader inside the worker. It accepts unprofiled
+images. The worker passes bounded pixels to libvips. For a grayscale JPEG
+with a compatible embedded profile, thumbnails and sheets convert to sRGB.
+A sheet that exceeds its combined pixel budget reports `split_before_index`
+in the selected order. Use `review_images` to keep positions on bad inputs.
+
+Use `output_format="tiff"` for a lossless tiled Deflate derivative from
+`convert_image` or `prepare_image_batch`. Use `make_tiled_tiff` for pyramid
+settings. Check dimensions with `get_info` and compare metadata with
+`metadata.read_metadata` on the result.

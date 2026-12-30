@@ -34,6 +34,15 @@ def probe(scratch, configured):
             formats[codec] = "decoded" if (image.width, image.height) == (24, 16) else "wrong_dimensions"
         except pyvips.Error:
             formats[codec] = "decode_unavailable" if path.exists() else "fixture_encoder_unavailable"
+    from PIL import Image
+    from .worker import load
+    for codec in ("bmp", "ppm"):
+        path = scratch / ("probe." + codec)
+        try:
+            Image.new("RGB", (24, 16), "white").save(path)
+            formats[codec] = "decoded" if load(path, codec).avg() == 255 else "wrong_pixels"
+        except (OSError, ValueError, ToolError, pyvips.Error):
+            formats[codec] = "decode_unavailable"
     fallback = {"configured": configured, "decoded": False}
     if configured:
         try:

@@ -87,7 +87,7 @@ class Thumbnail(ImageOutput):
 
 
 class ConvertOptions(StrictModel):
-    output_format: Literal["jpeg", "png", "webp"]
+    output_format: Literal["jpeg", "png", "webp", "tiff"]
     webp_mode: Literal["lossy", "lossless"] | None = None
     profile: Profile = "preserve"
     background: Background | None = None
@@ -102,7 +102,7 @@ class ConvertOptions(StrictModel):
 
 
 class Convert(ImageOutput, ConvertOptions):
-    """Export a JPEG, PNG, or WebP image."""
+    """Write JPEG, PNG, WebP or lossless TIFF. Check get_info and metadata.read_metadata on the output."""
 
 
 class Rotate(ImageOutput):
@@ -360,7 +360,7 @@ class ListRoots(StrictModel):
 
 
 class Capabilities(StrictModel):
-    """Probe decoders and list output_extensions for crop_image and create_contact_sheet."""
+    """Discover image readers, HEIC fallback and write extensions. Use review_images for mixed batches."""
 
 
 class Recovery(ImageOutput):
@@ -408,6 +408,7 @@ TOOLS = {
 }
 
 MIME_TYPES = {
+    "bmp": "image/bmp", "ppm": "image/x-portable-anymap",
     "heic": "image/heic",
     "jpeg": "image/jpeg",
     "png": "image/png",

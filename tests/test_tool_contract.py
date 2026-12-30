@@ -69,7 +69,7 @@ class ContractTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn(work, roots.structured_content["input_roots"])
             self.assertEqual(
                 tools["convert_image"]["properties"]["output_format"]["enum"],
-                ["jpeg", "png", "webp"],
+                ["jpeg", "png", "webp", "tiff"],
             )
             self.assertIs(tools["resize_image"]["$defs"]["Fit"]["additionalProperties"], False)
             recipe = tools["prepare_image_batch"]["$defs"]["BatchRecipe"]

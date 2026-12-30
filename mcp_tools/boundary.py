@@ -161,6 +161,10 @@ def discover(root, path, deadline):
 
 
 def identify(prefix):
+    if prefix.startswith(b"BM"):
+        return "bmp"
+    if prefix[:2] in (b"P5", b"P6") and prefix[2:3].isspace():
+        return "ppm"
     if prefix[4:8] == b"ftyp" and prefix[8:12] in (b"heic", b"heix", b"hevc", b"hevx"):
         return "heic"
     if prefix.startswith(b"\x89PNG\r\n\x1a\n"):
@@ -232,7 +236,7 @@ def discover_recipe(root, path, deadline):
         except ToolError as exc:
             # Report inaccessible entries with a known suffix as per-file errors.
             return exc.code != "unsupported_capability" and Path(item.name).suffix.lower() in {
-                ".jpeg", ".jpg", ".png", ".tif", ".tiff", ".gif", ".webp",
+                ".jpeg", ".jpg", ".png", ".tif", ".tiff", ".gif", ".webp", ".bmp", ".pgm", ".ppm", ".heic",
             }
         return True
 
@@ -657,6 +661,10 @@ def run_job(name, request):
                 result["output_extensions"] = {
                     key: list(EXTENSIONS["png"]) for key in ("crop_image", "create_contact_sheet")
                 }
+                result["output_extensions"]["convert_image"] = [
+                    ext for group in EXTENSIONS.values() for ext in group
+                ]
+                result["handoff"] = "Check output_file with metadata.read_metadata under its input root."
                 result["limits"] = {"files": MAX_BATCH_FILES, "entries": MAX_DIRECTORY_ENTRIES,
                                     "file_bytes": MAX_SOURCE_BYTES, "batch_pixels": MAX_BATCH_PIXELS,
                                     "review_input_bytes": MAX_REVIEW_BYTES}

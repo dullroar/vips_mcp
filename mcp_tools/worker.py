@@ -20,7 +20,7 @@ LOADERS = {
     "png": "pngload",
     "webp": "webpload",
     "tiff": "tiffload",
-    "gif": "gifload",
+    "gif": "gifload", "ppm": "ppmload",
 }
 PAGE_CODECS = {"webp", "tiff", "gif"}
 PYRAMID_TILE = 256
@@ -40,6 +40,21 @@ def layout_supported(image):
 
 
 def load(source, codec, page=0):
+    if codec == "bmp":
+        # Some libvips builds route BMP to a general-purpose delegate.
+        # Restrict Pillow to BMP and hand only bounded RGB pixels to libvips.
+        from PIL import Image
+        try:
+            with Image.open(source, formats=("BMP",)) as bitmap:
+                check_dimensions(bitmap.width, bitmap.height, MAX_AXIS)
+                if bitmap.info.get("icc_profile"):
+                    raise ToolError("unsupported_capability", "Profiled BMP requires a color-managed reader.")
+                mode = "RGBA" if "A" in bitmap.mode else "RGB"
+                pixels = bitmap.convert(mode).tobytes()
+                return pyvips.Image.new_from_memory(pixels, *bitmap.size, len(mode), "uchar").copy(
+                    interpretation="srgb")
+        except (OSError, ValueError, Image.DecompressionBombError) as exc:
+            raise ToolError("native_failure", "Cannot decode this BMP.") from exc
     options = {"fail_on": "truncated"}
     if codec in PAGE_CODECS:
         options.update(page=page, n=1)
@@ -134,7 +149,9 @@ def thumbnail(image, source, codec, request):
         "fail_on": "truncated",
     }
     result = None
-    if codec in {"jpeg", "png"} and scale < 1:
+    if image.interpretation == "b-w" and image.get_typeof("icc-profile-data"):
+        image = color_profile(image, "use_srgb")
+    elif codec in {"jpeg", "png"} and scale < 1:
         # The operation chooses a loader. Confirm it is the same named loader
         # used above before allowing thumbnail to use shrink-on-load.
         detected = pyvips.vips_lib.vips_foreign_find_load(str(source).encode("utf-8"))
@@ -155,7 +172,7 @@ def color_profile(image, profile):
         return image
     if image.interpretation == "b-w":
         if image.get_typeof("icc-profile-data"):
-            raise ToolError("unsupported_capability", "Embedded grayscale profiles are not supported for conversion.")
+            return image.icc_transform("srgb", embedded=True, intent="relative", depth=8)
         image = image.colourspace("srgb")
     return image.icc_transform("srgb", input_profile="srgb", embedded=True, intent="relative", depth=8)
 
@@ -252,7 +269,9 @@ def contact_sheet(scratch, assets, request):
         check_layout(image)
         pixels += image.width * image.height
         if pixels > MAX_PIXELS:
-            raise ToolError("invalid_input", "The sheet exceeds its combined decoded pixel limit.")
+            error = ToolError("invalid_input", "Combined pixel limit exceeded. Split the sheet or use review_images thumbnails.")
+            error.split_before = len(images)
+            raise error
         images.append(image)
     width, height = request["tile_width"], request["tile_height"]
     background = request["background"]
@@ -575,6 +594,8 @@ def export(operation, image, source, codec, scratch, payload, pages):
     else:
         image = transform(operation, image, source, codec, request)
     output_codec = "tiff" if operation == "make_tiled_tiff" else request.get("output_format", "png")
+    if output_codec == "tiff" and operation != "make_tiled_tiff":
+        request = dict(request, tile_size=256, pyramid=False)
     image = prepare_output(image, output_codec, request)
     info = image_info(image, output_codec) if payload["dry_run"] else save(
         image, scratch / "output", output_codec, request, payload["byte_limit"],
@@ -665,6 +686,8 @@ def execute(scratch, payload):
                 info = export(operation, image, source, codec, scratch, payload, pages)
         return {"status": "ok", **info, **evidence, "input_pixels": pixels}
     except ToolError as exc:
+        if hasattr(exc, "split_before"):
+            evidence.update(reason="combined_pixels", split_before_index=exc.split_before)
         if exc.code == "chunk_full":
             return {"status": "deferred"}
         if review and codec == "heic" and exc.code in ("native_failure", "unsupported_capability"):
