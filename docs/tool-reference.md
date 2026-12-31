@@ -12,7 +12,7 @@ For setup and a batch recipe, see the [README](../README.md). Each example below
 - `include_hidden`, `allow_hydration` and `allow_appdata_write` default to `false`. See the [README](../README.md) for the local storage policy.
 - Supply `input_path` and, for image exports, `output_file`. The batch recipe, contact sheet, pyramid, and channel export have their own path fields. Each path can use up to 512 UTF-8 bytes. The server rejects parent traversal, URI schemes, native filename options, and links that escape a root.
 - Use `page_index` from 0 to 31, with default 0, for tools that take `input_path`. `extract_page` requires an explicit index. The server selects one page from TIFF, GIF, or WebP. The contact sheet and recipe use the first page. Geometry uses the displayed orientation.
-- General inputs are JPEG, PNG, WebP, classic TIFF and GIF. For HEIC, check [decoder support](#decoder-evidence) before using `get_info`, `verify_decode`, `thumbnail` or `review_images`. Transforms use 8-bit grayscale or RGB, with optional alpha. Inspection can report other layouts in supported formats. Each input is limited to 64 MiB, 16,384 pixels per axis, 40 million pixels per selected page, and 32 pages or frames.
+- General inputs include JPEG, PNG, WebP, classic TIFF, GIF, unprofiled BMP and binary PGM and PPM. Check `vips.capabilities` for decoder results. For HEIC, check [decoder support](#decoder-evidence) before using `get_info`, `verify_decode`, `thumbnail` or `review_images`. Transforms use 8-bit grayscale or RGB, with optional alpha. Inspection can report other layouts in supported formats. Each input is limited to 64 MiB, 16,384 pixels per axis, 40 million pixels per selected page, and 32 pages or frames.
 - Use integer pixel dimensions from 1 to 8192 for general size fields. Single-image outputs are limited to 8192 pixels per axis and 40 million pixels. Each job is limited to 512 MiB of scratch space and 256 MiB of published outputs, with at most 128 MiB per output image. The server allows two active jobs, with up to 30 seconds per file and 120 seconds per job.
 - A background is `"black"`, `"white"`, or an RGB array of three integers from 0 to 255. `pad_image` also accepts `"transparent"`. The server validates types and rejects unknown fields.
 - Transform outputs use `.png` unless the tool specifies another format. Output metadata can change. See the [backend notes](backend-notes.md#shared-adapter-contract) for codec settings, color behavior, and resource budgets.
@@ -140,7 +140,7 @@ Use this when you need a small preview or an exact crop-to-fill box. Supply `wid
 
 ### `convert_image`
 
-Use this when you need a JPEG, PNG, or WebP copy. Set `output_format` to `jpeg`, `png`, or `webp` and use the matching extension. JPEG uses quality 85. PNG uses 8-bit lossless output. WebP defaults to lossy quality 82 and accepts `webp_mode: "lossless"` or `"lossy"`. `profile` defaults to `preserve` and also accepts `use_srgb`. Supply an opaque `background` when exporting an alpha image to JPEG. The server rejects `background` with PNG or WebP and `webp_mode` with other formats. WebP can change RGB values under fully transparent pixels.
+Set `output_format` to `jpeg`, `png`, `webp` or `tiff` and use the matching extension. TIFF produces a lossless tiled Deflate copy with a `.tif` or `.tiff` extension. Use `make_tiled_tiff` for pyramid settings. JPEG uses quality 85. PNG uses 8-bit lossless output. WebP defaults to lossy quality 82 and accepts `webp_mode: "lossless"` or `"lossy"`. `profile` defaults to `preserve` and also accepts `use_srgb`. Supply an opaque `background` when exporting an alpha image to JPEG. The server rejects `background` with PNG, WebP or TIFF and `webp_mode` with other formats. WebP can change RGB values under fully transparent pixels.
 
 ```json
 {"name":"convert_image","arguments":{"input_path":"assets/logo.png","output_file":"web/logo.jpg","output_format":"jpeg","background":"white"}}
@@ -345,7 +345,7 @@ Use this when you need a tiled TIFF. Use `.tif` or `.tiff`. `tile_size` defaults
 | Resize with top-level `width`, `height`, or `fit_mode` | Use `scale_percent` or a `fit` box for resize. For crop-to-fill, use `thumbnail` with `mode: "fill"`. For a fixed canvas, use `pad_image`. |
 | Thumbnail with `fit_mode` or width-only aspect sizing | Use `mode: "fit"` or `"fill"`. A width alone selects a square box. For an aspect-preserving resize to a known width, compute a fit box from the dimensions returned by `get_info`. |
 | Rotate with `degrees` or flip with `direction: "both"` | Use the `rotation` enum. A 180-degree turn has the same geometry as flipping on both axes. |
-| Omit `output_file` or request arbitrary output formats | Supply a destination for exports. Use `convert_image` for JPEG, PNG, or WebP, or `make_tiled_tiff` for TIFF. Use `get_info` to inspect without exporting. |
+| Omit `output_file` or request arbitrary output formats | Supply a destination for exports. Use `convert_image` for JPEG, PNG, WebP or TIFF. Use `make_tiled_tiff` for pyramids. Use `get_info` to inspect without exporting. |
 | Convert or resize a folder with repeated calls | Use `prepare_image_batch` to preview or apply one recipe. Use a bounded input glob for other tools with `input_path`. |
 
 ## Archive variants
