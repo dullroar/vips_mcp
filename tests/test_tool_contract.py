@@ -14,7 +14,7 @@ SCHEMAS = {
     "compare_renderings": {"pairs", "offset", "limit"},
     "recover_preview": {"width", "acknowledge_partial"},
     "preflight_publish": {"output_file", "operation"},
-    "list_roots": set(), "capabilities": set(), "verify_decode": {"input_path", "page_index"},
+    "list_roots": set(), "capabilities": set(), "list_image_formats": set(), "verify_decode": {"input_path", "page_index"},
     "get_info": {"input_path", "page_index"},
     "review_images": {"input_paths", "output_directory", "width", "dry_run", "start_index",
                       "max_input_pixels", "max_input_bytes"},
@@ -57,10 +57,10 @@ class ContractTest(unittest.IsolatedAsyncioTestCase):
             for name, fields in SCHEMAS.items():
                 with self.subTest(name=name):
                     common = {"input_path", "output_file", "page_index"}
-                    if name in {"list_roots", "preflight_publish", "capabilities", "verify_decode", "get_info", "prepare_image_batch", "create_contact_sheet",
+                    if name in {"list_roots", "list_image_formats", "preflight_publish", "capabilities", "verify_decode", "get_info", "prepare_image_batch", "create_contact_sheet",
                                 "review_images", "compare_renderings", "image_histogram", "make_image_pyramid", "split_channels"}:
                         common = set()
-                    if name not in {"list_roots", "capabilities"}:
+                    if name not in {"list_roots", "capabilities", "list_image_formats"}:
                         common.update({"input_root", "output_root", "include_hidden",
                                        "allow_hydration", "allow_appdata_write"})
                     self.assertEqual(set(tools[name]["properties"]), common | fields)
@@ -70,7 +70,7 @@ class ContractTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn(work, roots.structured_content["input_roots"])
             self.assertEqual(
                 tools["convert_image"]["properties"]["output_format"]["enum"],
-                ["jpeg", "png", "webp", "tiff"],
+                ["jpeg", "png", "webp", "tiff", "heic"],
             )
             self.assertIs(tools["resize_image"]["$defs"]["Fit"]["additionalProperties"], False)
             recipe = tools["prepare_image_batch"]["$defs"]["BatchRecipe"]
