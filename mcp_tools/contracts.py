@@ -164,6 +164,31 @@ class PrepareBatch(StrictModel):
     recipe: BatchRecipe
 
 
+class Photo(StrictModel):
+    source_id: Annotated[str, Field(min_length=1, max_length=128)]
+    path: PathValue
+
+
+class PhotoPair(StrictModel):
+    left: Photo
+    right: Photo
+
+
+class CompareRenderings(StrictModel):
+    """Compare two renderings per pair without writing output. Join metadata by pair ID and SHA-256."""
+
+    pairs: Annotated[list[PhotoPair], Field(min_length=1, max_length=512)]
+    offset: Annotated[int, Field(ge=0)] = 0
+    limit: Annotated[int, Field(ge=1, le=2)] = 2
+
+    @model_validator(mode="after")
+    def check_pairs(self):
+        ids = [(p.left.source_id, p.right.source_id) for p in self.pairs]
+        if self.offset >= len(ids) or len(set(ids)) != len(ids) or any(a == b for a, b in ids):
+            raise ValueError("Use distinct IDs and a valid offset.")
+        return self
+
+
 class ReviewImages(StrictModel):
     """Inspect 1–32 exact paths in order. Preview PNG thumbnails or set dry_run=false. Resume at next_index. Check heic_decoder and per-file reasons before using prior previews."""
 
@@ -382,6 +407,7 @@ TOOLS = {
     "verify_decode": Verify,
     "get_info": Info,
     "review_images": ReviewImages,
+    "compare_renderings": CompareRenderings,
     "convert_image": Convert,
     "resize_image": Resize,
     "thumbnail": Thumbnail,

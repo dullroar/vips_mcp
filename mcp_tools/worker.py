@@ -617,6 +617,14 @@ def execute(scratch, payload):
     operation = payload["operation"]
     if operation == "capabilities":
         return decode.probe(scratch, payload["heif_fallback"])
+    if operation == "compare_renderings":
+        from .comparison import compare
+        try:
+            return compare(scratch, payload)
+        except ToolError as exc:
+            return exc.response()
+        except (OSError, ValueError, pyvips.Error):
+            return ToolError("native_failure", "Cannot compare these images.").response()
     codec = payload["codec"]
     source = scratch / f"source.{codec}"
     request = payload["request"]

@@ -361,3 +361,41 @@ Use `output_format="tiff"` for a lossless tiled Deflate derivative from
 `convert_image` or `prepare_image_batch`. Use `make_tiled_tiff` for pyramid
 settings. Check dimensions with `get_info` and compare metadata with
 `metadata.read_metadata` on the result.
+
+## Compare photo renderings
+
+Call `compare_renderings` with the same ordered source IDs and local paths
+as `metadata.compare_photo_metadata`.
+
+```json
+{"pairs":[{"left":{"source_id":"a","path":"a.heic"},"right":{"source_id":"b","path":"b.jpg"}}]}
+```
+
+Keep the list fixed. Supply 1 to 512 pairs. Follow `next_offset` with
+`offset` until null. A page has up to two pairs. Check each status and
+all reasons. Join on `pair_id` and verify both SHA-256 values and sizes.
+The metadata call supplies capture time, fractions and tag differences.
+No output file is published. An assessment cannot authorize removal.
+
+- The worker reads JPEG, HEIC primary images and opaque PNG by signature.
+  It reports extension conflicts. HEIC capability checks run once per
+  page after snapshot authorization. Check the actual decoder, source
+  depth, display dimensions, orientation and profile digest on each side.
+- Each input can have up to 64 MiB. Each decoded image must fit 40 million
+  pixels and 16,384 pixels per axis. For larger JPEGs, the decoder can
+  reduce by 2, 4 or 8 before assessment. Other oversized inputs fail.
+  Check the decoder scale, decoded pixel count and sample dimensions.
+- The worker compares the full display extent in 8-bit sRGB. It uses
+  embedded profiles when present and assumes sRGB otherwise. Samples
+  cover up to 1024 pixels per axis. The worker tests four rotations and
+  scales both images to the smaller common grid. The rotation applies to
+  the right image. Scale factors divide right dimensions by left dimensions.
+  An aspect change or a better match on a tested center crop is a warning.
+  Other crops and small edits can escape detection.
+- Read mean absolute errors in RGB and luma levels, signed tone shift,
+  peak channel error and mean local structural similarity (SSIM).
+  The worst region is a zero-based cell on the reported grid of boxes
+  up to eight samples per axis. A scaled score cannot verify fine detail.
+  JPEG luma table fingerprints, mean quantization steps and chroma
+  subsampling describe encoding. They cannot establish generation order.
+  Original direction remains unknown even when one file is larger.
