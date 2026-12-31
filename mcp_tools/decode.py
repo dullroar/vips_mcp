@@ -2,6 +2,13 @@
 import base64
 from importlib.metadata import version
 
+# Load the wheel before libvips. Otherwise its bundled HEVC encoder can
+# resolve to a system libheif that only has AV1 support.
+try:
+    import pillow_heif
+except (ImportError, OSError):
+    pillow_heif = None
+
 import pyvips
 
 from .contracts import MAX_PIXELS, ToolError
@@ -36,17 +43,18 @@ def probe(scratch, configured):
             formats[codec] = "decode_unavailable" if path.exists() else "fixture_encoder_unavailable"
     from PIL import Image
     from .worker import load
-    for codec in ("bmp", "ppm"):
+    for codec in ("bmp", "ppm", "pgm"):
         path = scratch / ("probe." + codec)
         try:
-            Image.new("RGB", (24, 16), "white").save(path)
-            formats[codec] = "decoded" if load(path, codec).avg() == 255 else "wrong_pixels"
+            mode = "L" if codec == "pgm" else "RGB"
+            Image.new(mode, (24, 16), "white").save(path)
+            loader = "ppm" if codec == "pgm" else codec
+            formats[codec] = "decoded" if load(path, loader).avg() == 255 else "wrong_pixels"
         except (OSError, ValueError, ToolError, pyvips.Error):
             formats[codec] = "decode_unavailable"
     fallback = {"configured": configured, "decoded": False}
     if configured:
         try:
-            import pillow_heif
             image, _ = heif_primary(scratch / "probe.heic")
             fallback.update(decoded=(image.width, image.height) == (24, 16) and image.avg() > 0,
                             plugins=pillow_heif.libheif_info()["decoders"], version=version("pillow-heif"))
@@ -67,10 +75,8 @@ def check_pixel_budget(pixels, remaining, maximum):
 
 
 def heif_primary(source, remaining=MAX_PIXELS, maximum=MAX_PIXELS):
-    try:
-        import pillow_heif
-    except (ImportError, OSError) as exc:
-        raise ToolError("unsupported_capability", "Configured HEVC decoder unavailable.") from exc
+    if pillow_heif is None:
+        raise ToolError("unsupported_capability", "Configured HEVC decoder unavailable.")
     try:
         container = pillow_heif.open_heif(source, convert_hdr_to_8bit=True)
         w, h = container.size
@@ -88,7 +94,7 @@ def heif_primary(source, remaining=MAX_PIXELS, maximum=MAX_PIXELS):
         return image, {"decoder": "pillow-heif", "source_depth": container.info["bit_depth"],
                        "lossy_intermediate": container.info["bit_depth"] > 8,
                        "primary_index": container.primary_index, "images": len(container)}
-    except (OSError, RuntimeError, ValueError, SyntaxError) as exc:
+    except (OSError, EOFError, RuntimeError, ValueError, SyntaxError) as exc:
         raise ToolError("native_failure", "HEIC decode failed.") from exc
 
 

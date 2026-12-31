@@ -6,9 +6,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from mcp_tools.decode import HEIC  # Load HEVC before the system libvips.
 import pyvips
 
-from mcp_tools.decode import HEIC
 from server import mcp
 from test_stdio import with_server
 
@@ -239,3 +239,113 @@ class ArchiveImages(unittest.TestCase):
             output = pyvips.Image.new_from_file(str(Path(tmp) / "small.png"))
             self.assertEqual((output.width, output.height, output.bands), (32, 24, 3))
             self.assertAlmostEqual(output.avg(), 128, delta=6)
+
+
+class Conversion(unittest.IsolatedAsyncioTestCase):
+    async def test_stdio_heic_round_trip_and_batch(self):
+        import pillow_heif
+        from PIL import Image
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            assets = root / "assets"
+            assets.mkdir()
+            source = assets / "blue.png"
+            Image.new("RGB", (63, 44), (23, 124, 201)).save(source)
+            original = source.read_bytes()
+            Image.new("RGBA", (64, 32), (10, 50, 90, 128)).save(assets / "alpha.png")
+
+            async def check(session):
+                async def call(tool, **args):
+                    result = await session.call_tool(tool, args)
+                    return result.structured_content
+
+                listing = await call("list_image_formats")
+                caps = await call("capabilities")
+                self.assertEqual(caps["conversions"]["outputs"], listing["outputs"])
+                self.assertTrue({"heic", "pgm", "ppm"} <= set(listing["inputs"]))
+                self.assertIn(".heic", caps["output_extensions"]["convert_image"])
+                for profile in ("preserve", "use_srgb"):
+                    support = listing["profiles"][profile]
+                    self.assertEqual(set(support["outputs"]), {"png", "jpeg", "webp", "tiff", "heic"})
+                    self.assertEqual(support["webp_modes"], ["lossy", "lossless"])
+                self.assertEqual(listing["formats"]["heic"]["compression"], "hevc")
+
+                options = dict(input_path="assets/blue.png", output_format="heic", profile="use_srgb")
+                mismatch = await call("convert_image", **options, output_file="wrong.avif")
+                self.assertEqual(mismatch["code"], "invalid_input")
+                self.assertFalse((root / "wrong.avif").exists())
+                result = await call("convert_image", **options, output_file="test.heic")
+                self.assertTrue(result["full_decode"] and result["lossy"], result)
+                self.assertEqual(result["mime_type"], "image/heic")
+                data = (root / "test.heic").read_bytes()
+                self.assertEqual(data[4:12], b"ftypheic")
+                heic = pillow_heif.open_heif(data)
+                self.assertEqual((heic.size, heic.info["bit_depth"]), ((63, 44), 8))
+                self.assertTrue(heic.info["icc_profile"])
+                for actual, expected in zip(heic.to_pillow().getpixel((0, 0)), (23, 124, 201)):
+                    self.assertAlmostEqual(actual, expected, delta=5)
+                conflict = await call("convert_image", **options, output_file="test.heic")
+                self.assertEqual(conflict["code"], "conflict")
+                self.assertEqual((root / "test.heic").read_bytes(), data)
+                back = await call("convert_image", input_path="test.heic", output_format="png",
+                                  output_file="back.png")
+                self.assertTrue(back["primary_only"])
+                with Image.open(root / "back.png") as picture:
+                    self.assertEqual(picture.size, (63, 44))
+                    self.assertEqual(picture.info["icc_profile"], heic.info["icc_profile"])
+
+                recipe = dict(input_directory="assets", output_directory="ready",
+                              recipe=dict(output_format="heic", scale_percent=50, background="white"))
+                preview = await call("prepare_image_batch", **recipe, dry_run=True)
+                self.assertEqual(preview["status"], "ok", preview)
+                self.assertFalse((root / "ready").exists())
+                (assets / "broken.heic").write_bytes(b"invalid")
+                applied = await call("prepare_image_batch", **recipe)
+                self.assertEqual(applied["status"], "partial", applied)
+                self.assertEqual([row["status"] for row in applied["results"]], ["ok", "ok", "error"])
+                self.assertFalse((root / "ready/broken.heic").exists())
+                image = pillow_heif.open_heif(root / "ready/alpha.heic").to_pillow()
+                self.assertEqual((image.size, image.mode), ((32, 16), "RGB"))
+                for actual, expected in zip(image.getpixel((0, 0)), (132, 152, 172)):
+                    self.assertAlmostEqual(actual, expected, delta=5)
+                glob = await call("convert_image", input_path="assets/*.png", output_format="heic",
+                                  output_file="converted/")
+                self.assertEqual(glob["status"], "partial")
+                self.assertEqual(glob["results"][0]["code"], "invalid_input")
+                self.assertFalse((root / "converted/alpha.heic").exists())
+                self.assertTrue((root / "converted/blue.heic").exists())
+                self.assertEqual(source.read_bytes(), original)
+
+            await asyncio.wait_for(with_server(tmp, check), timeout=60)
+
+    async def test_encoder_absent_bad_output_and_limits(self):
+        from mcp_tools import decode, worker
+        from mcp_tools.contracts import ToolError
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+            os.environ, VIPS_MCP_INPUT_ROOT=tmp, VIPS_MCP_OUTPUT_ROOT=tmp,
+        ):
+            root = Path(tmp)
+            sample = pyvips.Image.black(32, 24, bands=3).copy(interpretation="srgb")
+            sample.pngsave(str(root / "sample.png"))
+            with patch.object(decode, "pillow_heif", None):
+                caps = worker.conversion_formats(root, {"formats": {"heic": "decoded"},
+                                                        "heic_fallback": {"decoded": False}})
+                self.assertIn("heic", caps["inputs"])
+                self.assertNotIn("heic", caps["outputs"])
+                self.assertFalse(caps["formats"]["heic"]["available"])
+                with self.assertRaises(ToolError) as missing:
+                    worker.prepare_output(sample, "heic", {})
+                self.assertEqual(missing.exception.code, "unsupported_capability")
+
+            def avif(mode, size, data, target, **options):
+                target.write(b"\0\0\0\x20ftypavif")
+
+            with patch.object(decode.pillow_heif, "encode", side_effect=avif):
+                with self.assertRaises(ToolError) as invalid:
+                    worker.save_heic(sample, root / "wrong", 4096)
+                self.assertEqual(invalid.exception.code, "native_failure")
+            with patch("mcp_tools.boundary.MAX_OUTPUT_BYTES", 32):
+                result = await mcp.call_tool("convert_image", dict(
+                    input_path="sample.png", output_file="too-big.heic", output_format="heic"))
+                self.assertEqual(result.structured_content["code"], "invalid_input", result)
+                self.assertFalse((root / "too-big.heic").exists())

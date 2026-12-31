@@ -4,6 +4,7 @@ import ctypes
 import errno
 import fnmatch
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -233,9 +234,9 @@ def discover_recipe(root, path, deadline):
         try:
             with open_input(root, path / item.name) as source:
                 identify(source.read(12))
-        except ToolError as exc:
-            # Report inaccessible entries with a known suffix as per-file errors.
-            return exc.code != "unsupported_capability" and Path(item.name).suffix.lower() in {
+        except ToolError:
+            # Known image names with unreadable or invalid content need a per-file error.
+            return Path(item.name).suffix.lower() in {
                 ".jpeg", ".jpg", ".png", ".tif", ".tiff", ".gif", ".webp", ".bmp", ".pgm", ".ppm", ".heic",
             }
         return True
@@ -399,7 +400,8 @@ def invoke_worker(scratch, payload, deadline):
         PYTHONDONTWRITEBYTECODE="1",
     )
     try:
-        payload.setdefault("heif_fallback", os.environ.get("VIPS_MCP_HEIF_FALLBACK") == "pillow-heif")
+        payload.setdefault("heif_fallback", os.environ.get("VIPS_MCP_HEIF_FALLBACK", "pillow-heif") == "pillow-heif"
+                           and importlib.util.find_spec("pillow_heif") is not None)
         subprocess.run(
             [sys.executable, "-m", "mcp_tools.worker", str(scratch)],
             input=json.dumps(payload).encode(), stdout=subprocess.DEVNULL,
@@ -706,20 +708,26 @@ def run_job(name, request):
             return compare_renderings(request, deadline)
         if isinstance(request, ReviewImages):
             return review_images(request, deadline)
-        if name == "capabilities":
+        if name in {"capabilities", "list_image_formats"}:
             with tempfile.TemporaryDirectory(prefix="vips-probe-") as work:
-                result = invoke_worker(Path(work), {"operation": name}, min(deadline, time.monotonic() + FILE_SECONDS))
+                result = invoke_worker(Path(work), {"operation": "capabilities", "conversions": True},
+                                       min(deadline, time.monotonic() + FILE_SECONDS))
+                conversions = result.pop("conversions")
+                limits = {"files": MAX_BATCH_FILES, "entries": MAX_DIRECTORY_ENTRIES,
+                          "file_bytes": MAX_SOURCE_BYTES, "batch_pixels": MAX_BATCH_PIXELS,
+                          "output_bytes": MAX_OUTPUT_BYTES, "batch_output_bytes": MAX_BATCH_BYTES}
+                if name == "list_image_formats":
+                    return dict(conversions, limits=limits)
                 result.update(fs.list_roots(inputs=configured(), outputs=configured(output=True)))
                 result["output_extensions"] = {
                     key: list(EXTENSIONS["png"]) for key in ("crop_image", "create_contact_sheet")
                 }
                 result["output_extensions"]["convert_image"] = [
-                    ext for group in EXTENSIONS.values() for ext in group
+                    ext for codec in conversions["outputs"] for ext in EXTENSIONS[codec]
                 ]
                 result["handoff"] = "Check output_file with metadata.read_metadata under its input root."
-                result["limits"] = {"files": MAX_BATCH_FILES, "entries": MAX_DIRECTORY_ENTRIES,
-                                    "file_bytes": MAX_SOURCE_BYTES, "batch_pixels": MAX_BATCH_PIXELS,
-                                    "review_input_bytes": MAX_REVIEW_BYTES}
+                result["limits"] = dict(limits, review_input_bytes=MAX_REVIEW_BYTES)
+                result["conversions"] = conversions
                 return result
         recipe = isinstance(request, PrepareBatch)
         if recipe:
@@ -737,6 +745,7 @@ def run_job(name, request):
             inputs, batch = discover(input_root, path, deadline)
         output_root, outputs = destinations(request, inputs, batch)
         roots = input_root, output_root
+        heic = {} if name in {"convert_image", "prepare_image_batch"} else None
         results = []
         pixels_left, bytes_left = MAX_BATCH_PIXELS, MAX_BATCH_BYTES
         for source, destination in zip(inputs, outputs):
@@ -744,7 +753,7 @@ def run_job(name, request):
                 remaining(deadline)
                 result, pixels, size = run_file(
                     name, request, roots, source, destination,
-                    min(deadline, time.monotonic() + FILE_SECONDS), pixels_left, bytes_left,
+                    min(deadline, time.monotonic() + FILE_SECONDS), pixels_left, bytes_left, heic=heic,
                 )
                 pixels_left -= pixels
                 bytes_left -= size

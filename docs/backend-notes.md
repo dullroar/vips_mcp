@@ -47,13 +47,22 @@ The amd64 image reported `vips-8.14.1`, Python `3.12.16`, and Debian packages `l
 | JPEG | `image/jpeg` | `jpegload` | `jpegsave`, Q 85, explicit chroma subsampling on |
 | PNG | `image/png` | `pngload` | `pngsave`, compression 6, non-palette 8-bit |
 | WebP | `image/webp` | `webpload` | `webpsave`, Q 82 or explicit lossless |
-| TIFF | `image/tiff` | `tiffload` | `tiffsave` through the tiled TIFF workflow only |
+| TIFF | `image/tiff` | `tiffload` | `tiffsave` with tiled Deflate |
+| HEIC | `image/heic` | `pillow-heif` or `heifload` | `pillow-heif`, HEVC Q 80, opaque 8-bit RGB |
 | GIF | `image/gif` | `gifload` | Input only |
+
+Some libvips builds can decode HEIC but cannot encode HEVC. Others lack
+both features. The worker loads the pinned `pillow-heif` wheel before
+libvips. On Linux, loading libvips first can bind the wheel to a system
+libheif without an HEVC encoder. Libvips performs geometry, color and
+alpha operations. Only the final RGB samples and selected ICC profile go
+to the HEVC encoder. The worker checks the byte limit before it writes
+the encoded buffer to scratch.
 
 Match the declared output format to its extension. Accept `.jpg` or `.jpeg` for JPEG and `.tif` or `.tiff` for TIFF. Transform 8-bit grayscale, RGB and their alpha variants. Inspection can report a recognized file's other layout with a capability notice. Defer CMYK, 16-bit, HDR and specialized TIFF layouts until tested. Use single-image, nonanimated output.
 
 - Retain a valid embedded profile in `preserve` mode on compatible outputs. Keep compatible untagged input untagged in that mode. Use `use_srgb` to transform embedded RGB profiles through Little CMS, with relative intent and 8-bit output. For untagged RGB, assume sRGB. For grayscale in `use_srgb`, convert to RGB through a tested compatible path before attaching sRGB. Reject unsupported embedded profile and pixel-layout combinations. Keep alpha unchanged through the color conversion. Normalize overlay assets and sheet tiles to sRGB before combining them.
-- Preserve straight alpha in PNG, WebP and tiled TIFF. WebP can change RGB under fully transparent pixels, including in lossless mode. Geometry that resamples must filter premultiplied samples and restore straight alpha after filtering. Use the native thumbnail path where possible. Require an explicit opaque `background` for JPEG if the input has alpha. Apply it with `flatten` before saving. A background is `white`, `black`, or three integers in 0–255. Allow `transparent` only for alpha-capable padding. For opaque padding on an alpha image use an opaque padding value and preserve the foreground alpha.
+- Preserve straight alpha in PNG, WebP and tiled TIFF. WebP can change RGB under fully transparent pixels, including in lossless mode. Geometry that resamples must filter premultiplied samples and restore straight alpha after filtering. Use the native thumbnail path where possible. Require an explicit opaque `background` for JPEG or HEIC if the input has alpha. Apply it with `flatten` before saving. A background is `white`, `black`, or three integers in 0–255. Allow `transparent` only for alpha-capable padding. For opaque padding on an alpha image use an opaque padding value and preserve the foreground alpha.
 - Output policy covers orientation, ICC and alpha. Other source metadata can be dropped. For `strip_icc`, remove `icc-profile-data` without transforming pixel values. Use a lossless PNG output. A caller who needs sRGB appearance should use `convert_color_profile` first. The 8.14 CLI saver flag `--strip` removes all metadata. Use `vips_image_remove` on a copied image if the implementation retains other metadata.
 
 ### Geometry
@@ -71,7 +80,7 @@ Ranges in this section are inclusive. Inputs with discrete counts or coordinates
 | `get_info` | `input_path`, optional `page_index=0` | `input_path="oriented.jpg"`. Read bounded `vipsheader -f` fields. Return stored and oriented dimensions, `mime_type`, `pixel_format`, `interpretation`, `bands`, `has_alpha`, `orientation` (1–8, default 1), `page_index`, `page_count` (default 1), `icc_present` and finite capability notices. |
 | `resize_image` | Exactly one of `scale_percent` (integer 1–400) or `fit={width,height,allow_upscale=false}` | `scale_percent=75` for 320 × 160 → 240 × 120. Use `resize` for scale, oriented `thumbnail` or equivalent for fit. |
 | `thumbnail` | `width` required, `height=width`, `mode=fit\|fill` default fit, `crop=centre\|attention` for fill, default centre, `allow_upscale=false` | `width=64,mode="fill",crop="attention"` makes a 64 × 64 PNG. Use `thumbnail --crop attention` and explicit bounds. |
-| `convert_image` | `output_format=jpeg\|png\|webp` required, `webp_mode=lossy\|lossless` default lossy for WebP only, `profile=preserve\|use_srgb` default preserve, optional opaque `background` for JPEG | `output_format="jpeg",background="white"` uses `flatten` and `jpegsave`. `output_format="png"` keeps alpha. |
+| `convert_image` | `output_format=jpeg\|png\|webp\|tiff\|heic` required, `webp_mode=lossy\|lossless` default lossy for WebP only, `profile=preserve\|use_srgb` default preserve, optional opaque `background` for JPEG or HEIC | `output_format="jpeg",background="white"` uses `flatten` and `jpegsave`. `output_format="png"` keeps alpha. |
 | `rotate_image` | `rotation=auto\|90\|180\|270` default auto, with angles in degrees clockwise | `rotation=90` uses `autorot` followed by `rot d90`. Auto only applies stored orientation. |
 | `flip_image` | Required `direction=horizontal\|vertical` | `direction="horizontal"` calls `flip` after orientation. |
 | `crop_image` | `left,top` in 0–16,383, `width,height` under the output bounds, rectangle entirely inside the oriented source | `left=240,top=30,width=60,height=100` calls `extract_area`. |

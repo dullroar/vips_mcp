@@ -16,7 +16,7 @@ from mcp_tools.contracts import TOOLS, ToolError
 
 def schema(name, model):
     result = model.model_json_schema()
-    if name not in {"capabilities", "list_roots"}:
+    if name not in {"capabilities", "list_roots", "list_image_formats"}:
         result["properties"].update(fs.properties())
     return result
 
@@ -39,7 +39,7 @@ class VipsMCP(MCPServer):
                 raise ToolError("unsupported_capability", "This tool is not available.")
             try:
                 arguments = arguments.copy()
-                options = {} if name in {"capabilities", "list_roots"} else fs.pop_options(arguments)
+                options = {} if name in {"capabilities", "list_roots", "list_image_formats"} else fs.pop_options(arguments)
                 request = TOOLS[name].model_validate(arguments)
             except ValidationError as exc:
                 # Field names and values from invalid requests must stay out of responses.

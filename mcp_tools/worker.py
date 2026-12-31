@@ -6,11 +6,10 @@ import zipfile
 from fractions import Fraction
 from pathlib import Path
 
+from . import decode  # Load the HEVC codec before libvips.
 import pyvips
 
-from . import decode
-
-from .contracts import MAX_PIXELS, MIME_TYPES, ToolError
+from .contracts import EXTENSIONS, MAX_PIXELS, MIME_TYPES, ToolError
 
 MAX_AXIS = 16_384
 MAX_OUTPUT_AXIS = 8192
@@ -408,11 +407,17 @@ def transform(operation, image, source, codec, request):
 
 
 def prepare_output(image, codec, request):
-    if codec == "jpeg" and image.hasalpha():
+    if codec in {"jpeg", "heic"} and image.hasalpha():
         background = request["background"]
         if background is None:
-            raise ToolError("invalid_input", "JPEG output with alpha requires a background.")
+            raise ToolError("invalid_input", f"{codec.upper()} output with alpha requires a background.")
         image = flatten(image, background)
+    if codec == "heic" and not heic_encoder_available():
+        raise ToolError("unsupported_capability", "The HEVC encoder is unavailable.")
+    if codec == "heic" and image.interpretation == "b-w":
+        if image.get_typeof("icc-profile-data"):
+            raise ToolError("unsupported_capability", "Use use_srgb to convert profiled gray to HEIC.")
+        image = image.colourspace("srgb")
     check_dimensions(image.width, image.height, MAX_OUTPUT_AXIS)
     return image
 
@@ -449,7 +454,44 @@ def write_target(output, limit, encode, *, seekable=False, drain_on_limit=False)
                 raise ToolError("invalid_input", "The output exceeded its byte limit.")
 
 
+def heic_encoder_available():
+    return decode.pillow_heif is not None and bool(decode.pillow_heif.libheif_info().get("HEIF"))
+
+
+def save_heic(image, output, limit):
+    """Give the codec only bounded, oriented RGB samples and the requested ICC."""
+    profile = metadata(image, "icc-profile-data", None)
+
+    class Target:
+        def write(self, data):
+            if stream.tell() + len(data) > limit:
+                raise ToolError("invalid_input", "The output exceeded its byte limit.")
+            return stream.write(data)
+
+    try:
+        with output.open("xb") as stream:
+            decode.pillow_heif.encode("RGB", (image.width, image.height), image.write_to_memory(), Target(),
+                                      format="HEIF", quality=80, icc_profile=profile)
+        with output.open("rb") as stream:
+            if stream.read(12)[4:] != b"ftypheic":
+                raise ToolError("native_failure", "Expected an HEVC primary image.")
+        # heif_primary forces a full decode into memory before publication.
+        encoded, facts = decode.heif_primary(output)
+        if (facts["images"] != 1 or facts["source_depth"] != 8
+                or image_info(encoded, "heic") != image_info(image, "heic")
+                or metadata(encoded, "icc-profile-data", None) != profile):
+            raise ToolError("native_failure", "The HEIC output did not match the requested layout.")
+        return encoded
+    except (ValueError, OSError, RuntimeError, SyntaxError, EOFError) as exc:
+        raise ToolError("native_failure", "Cannot encode and verify this HEIC.") from exc
+
+
 def save(image, output, codec, request, limit):
+    if codec == "heic":
+        encoded = save_heic(image, output, limit)
+        return dict(image_info(encoded, codec), encoder="pillow-heif", compression="hevc",
+                    lossy=True, full_decode=True)
+
     def encode(target):
         if codec == "png":
             image.pngsave_target(target, compression=6, bitdepth=8)
@@ -473,6 +515,51 @@ def save(image, output, codec, request, limit):
             compression="deflate", levels=1 + metadata(encoded, "n-subifds", 0),
         )
     return info
+
+
+def probe_output(sample, path, codec, profile, mode=None):
+    options = dict(webp_mode=mode, tile_size=256, pyramid=False)
+    try:
+        image = prepare_output(color_profile(sample, profile), codec, options)
+        info = save(image, path, codec, options, 1024 * 1024)
+        if codec != "heic":
+            load(path, codec).avg()
+        return (info["width"], info["height"], info["icc_present"]) == (32, 24, profile == "use_srgb")
+    except (OSError, ValueError, ToolError, pyvips.Error):
+        return False
+
+
+def conversion_formats(scratch, caps):
+    """Exercise the same savers and color transforms that conversion calls use."""
+    inputs = [name for name, status in caps["formats"].items() if status == "decoded"]
+    if caps["heic_fallback"]["decoded"] and "heic" not in inputs:
+        inputs.append("heic")
+    formats = {}
+    profiles = {"preserve": {"outputs": []}, "use_srgb": {"outputs": []}}
+    sample = pyvips.Image.black(32, 24, bands=3).copy(interpretation="srgb").new_from_image([24, 120, 200])
+    for codec, extensions in EXTENSIONS.items():
+        item = dict(extensions=list(extensions), mime_type=MIME_TYPES[codec],
+                    requires_background_for_alpha=codec in {"jpeg", "heic"})
+        if codec == "heic":
+            item.update(compression="hevc", encoder="pillow-heif", lossy=True)
+        for name, profile in profiles.items():
+            path = scratch / f"test-{name}-{codec}"
+            if probe_output(sample, path, codec, name):
+                profile["outputs"].append(codec)
+            if codec == "webp":
+                profile["webp_modes"] = [mode for mode, valid in (
+                    ("lossy", codec in profile["outputs"]),
+                    ("lossless", probe_output(sample, path.with_suffix(".lossless"), codec, name, "lossless")),
+                ) if valid]
+        item["available"] = any(codec in profile["outputs"] for profile in profiles.values())
+        if not item["available"]:
+            item["reason"] = "round_trip_unavailable"
+        formats[codec] = item
+    for profile in profiles.values():
+        profile["available"] = bool(profile["outputs"])
+    return dict(status="ok", inputs=inputs, outputs=[k for k, v in formats.items() if v["available"]],
+                profiles=profiles, formats=formats, tool="convert_image", batch=True,
+                batch_tool="prepare_image_batch", default_profile="preserve")
 
 
 def split_channels(image, scratch, request, byte_limit, file_byte_limit):
@@ -616,7 +703,10 @@ def heic_problem(exc):
 def execute(scratch, payload):
     operation = payload["operation"]
     if operation == "capabilities":
-        return decode.probe(scratch, payload["heif_fallback"])
+        caps = decode.probe(scratch, payload["heif_fallback"])
+        if payload.get("conversions"):
+            caps["conversions"] = conversion_formats(scratch, caps)
+        return caps
     if operation == "compare_renderings":
         from .comparison import compare
         try:
@@ -641,8 +731,10 @@ def execute(scratch, payload):
         if review:
             operation = "thumbnail"
         maximum = request.get("max_input_pixels", payload["pixel_limit"])
-        if codec == "heic" and (page or operation not in {"get_info", "thumbnail", "verify_decode"}):
-            raise ToolError("unsupported_capability", "Use primary image inspection or thumbnail.")
+        if codec == "heic" and (page or operation not in {
+            "get_info", "thumbnail", "verify_decode", "convert_image", "prepare_image_batch",
+        }):
+            raise ToolError("unsupported_capability", "Use primary image inspection, conversion or thumbnail.")
         if operation == "recover_preview":
             if codec != "jpeg":
                 raise ToolError("unsupported_capability", "Recovery supports only JPEG.")
@@ -660,6 +752,10 @@ def execute(scratch, payload):
                 return {"status": "ok", "header": "ok", "full_decode": False, "preservation_ok": False,
                         "truncated": None, "profile": "unchecked", "recovery": "none",
                         "warnings": ["oversized"], **source_info(image, codec, orientation, page, pages)}
+        if codec == "heic" and operation in {"convert_image", "prepare_image_batch"}:
+            if evidence.get("source_depth", metadata(image, "heif-bitdepth", 8)) > 8:
+                raise ToolError("unsupported_capability", "HEIC conversion requires an 8-bit primary.")
+            evidence.update(primary_only=True, images=evidence.get("images", pages))
         selected_pixels = image.width * image.height
         if operation == "compose_overlay":
             overlay, _, _ = select_page(scratch / "overlay.png", "png", 0)

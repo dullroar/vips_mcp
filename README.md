@@ -6,6 +6,24 @@ See the [tool reference](docs/tool-reference.md) for all methods, supported form
 
 Use [compare_renderings](docs/tool-reference.md#compare-photo-renderings) to review HEIC and JPEG pairs without publishing a derivative.
 
+## Discover image conversions
+
+Call [list_image_formats](docs/tool-reference.md#list_image_formats) before
+you choose an output and color profile. The worker tests each encoder by
+reading back a synthetic image. For HEIC, install the current requirements
+in the server environment and restart the server. The included
+`pillow-heif` wheel supplies HEVC on tested Windows and Linux hosts.
+Check that `heic` appears in the selected profile's `outputs`.
+
+```json
+{"name":"convert_image","arguments":{"input_path":"photos/*.jpg","output_file":"copies/","output_format":"heic"}}
+```
+
+HEIC exports are lossy, single-image derivatives. Keep the originals.
+Use `get_info`, `verify_decode` and `metadata.read_metadata` to check each
+result. See [HEIC support](docs/tool-reference.md#decoder-evidence) for
+the default decoder and the native-only setting.
+
 ## Example requests
 
 Each JSON block gives the MCP tool name and arguments. These examples use paths relative to the input and output roots.

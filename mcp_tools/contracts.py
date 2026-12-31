@@ -87,7 +87,7 @@ class Thumbnail(ImageOutput):
 
 
 class ConvertOptions(StrictModel):
-    output_format: Literal["jpeg", "png", "webp", "tiff"]
+    output_format: Literal["jpeg", "png", "webp", "tiff", "heic"]
     webp_mode: Literal["lossy", "lossless"] | None = None
     profile: Profile = "preserve"
     background: Background | None = None
@@ -96,13 +96,13 @@ class ConvertOptions(StrictModel):
     def check_options(self):
         if self.webp_mode is not None and self.output_format != "webp":
             raise ValueError("Choose webp_mode only for WebP.")
-        if self.background is not None and self.output_format != "jpeg":
-            raise ValueError("Choose a background only for JPEG.")
+        if self.background is not None and self.output_format not in {"jpeg", "heic"}:
+            raise ValueError("Choose a background only for JPEG or HEIC.")
         return self
 
 
 class Convert(ImageOutput, ConvertOptions):
-    """Write JPEG, PNG, WebP or lossless TIFF. Check get_info and metadata.read_metadata on the output."""
+    """Write JPEG, PNG, WebP, TIFF or HEIC. For a glob, name an output directory. See list_image_formats."""
 
 
 class Rotate(ImageOutput):
@@ -384,6 +384,10 @@ class ListRoots(StrictModel):
     """List currently authorized local input and output roots."""
 
 
+class ImageFormats(StrictModel):
+    """List tested conversion inputs, outputs, color profiles, batch options and limits. Use convert_image or prepare_image_batch."""
+
+
 class Capabilities(StrictModel):
     """Discover image readers, HEIC fallback and write extensions. Use review_images for mixed batches."""
 
@@ -402,6 +406,7 @@ class Verify(ImageInput):
 TOOLS = {
     "recover_preview": Recovery,
     "capabilities": Capabilities,
+    "list_image_formats": ImageFormats,
     "list_roots": ListRoots,
     "preflight_publish": PreflightPublish,
     "verify_decode": Verify,
@@ -445,5 +450,5 @@ MIME_TYPES = {
 
 EXTENSIONS = {
     "jpeg": (".jpg", ".jpeg"), "png": (".png",), "webp": (".webp",),
-    "tiff": (".tif", ".tiff"),
+    "tiff": (".tif", ".tiff"), "heic": (".heic",),
 }

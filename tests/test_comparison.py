@@ -7,9 +7,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from mcp_tools import boundary, decode  # Load HEVC before the system libvips.
 import pyvips
 
-from mcp_tools import boundary, decode
 from server import mcp
 from test_stdio import with_server
 

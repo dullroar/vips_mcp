@@ -38,13 +38,15 @@ A batch returns `results` with one entry per matched input, including its `input
 ## Decoder evidence
 
 - MCP-21. Call `capabilities` with no arguments. Check each synthetic pixel decode.
-  A loader alone does not prove HEVC support. Optional local HEIC preview
-  requires `pillow-heif==1.9.0` in the worker environment and the setting
-  `VIPS_MCP_HEIF_FALLBACK=pillow-heif`. With that setting, `get_info`,
-  `verify_decode` and `thumbnail` use this decoder for HEIC. It uses the
+  A loader alone does not prove HEVC support. The requirements now include
+  `pillow-heif==1.9.0`. The server now defaults to
+  `VIPS_MCP_HEIF_FALLBACK=pillow-heif` when the package is installed.
+  Set `VIPS_MCP_HEIF_FALLBACK=off` and restart to use only the native libvips
+  decoder for inputs. HEIC export and output verification still need the
+  package. Check `heic_fallback.decoded` separately from `formats.heic`.
+  `get_info`, `verify_decode`, `thumbnail`, conversion and review use the
   oriented primary image only. Check `source_depth` and `lossy_intermediate`.
-  The decoder excludes auxiliary images and unsupported layouts.
-  HEIC supports only inspection, verification and thumbnails.
+  Auxiliary images are excluded.
 - MCP-22. Use a final-component pattern such as `inbox/0/*` with
   `thumbnail`. Both `out` and `out/` name a batch destination. Contact sheets
   require explicit paths. Separate path syntax from literal device filenames.
@@ -138,12 +140,36 @@ Use this when you need a small preview or an exact crop-to-fill box. Supply `wid
 {"name":"thumbnail","arguments":{"input_path":"photos/z.png","output_file":"thumbs/z.png","width":120,"mode":"fill","crop":"attention"}}
 ```
 
+### `list_image_formats`
+
+Call with `{}` to see tested `inputs`, `outputs`, `profiles` and `limits`.
+Check `profiles.preserve.outputs` or `profiles.use_srgb.outputs` before
+conversion. Each profile also lists its tested `webp_modes`.
+The `formats` entries give output extensions, MIME types, alpha rules
+and availability. A failed encode or read-back removes the format from
+the affected profile. A codec that fails both profiles reports
+`round_trip_unavailable`. `capabilities.conversions` gives the same
+conversion choices. A synthetic check cannot validate each source file.
+
 ### `convert_image`
 
-Set `output_format` to `jpeg`, `png`, `webp` or `tiff` and use the matching extension. TIFF produces a lossless tiled Deflate copy with a `.tif` or `.tiff` extension. Use `make_tiled_tiff` for pyramid settings. JPEG uses quality 85. PNG uses 8-bit lossless output. WebP defaults to lossy quality 82 and accepts `webp_mode: "lossless"` or `"lossy"`. `profile` defaults to `preserve` and also accepts `use_srgb`. Supply an opaque `background` when exporting an alpha image to JPEG. The server rejects `background` with PNG, WebP or TIFF and `webp_mode` with other formats. WebP can change RGB values under fully transparent pixels.
+Set `output_format` to `jpeg`, `png`, `webp`, `tiff` or `heic` and use the matching extension. TIFF produces a lossless tiled Deflate copy with a `.tif` or `.tiff` extension. Use `make_tiled_tiff` for pyramid settings. JPEG uses quality 85. PNG uses 8-bit lossless output. WebP defaults to lossy quality 82 and accepts `webp_mode: "lossless"` or `"lossy"`. `profile` defaults to `preserve` and also accepts `use_srgb`. Supply an opaque `background` when exporting an alpha image to JPEG or HEIC. The server rejects `background` with PNG, WebP or TIFF and `webp_mode` with other formats. WebP can change RGB values under fully transparent pixels.
 
 ```json
 {"name":"convert_image","arguments":{"input_path":"assets/logo.png","output_file":"web/logo.jpg","output_format":"jpeg","background":"white"}}
+```
+
+HEIC uses `.heic`, HEVC quality 80 and one opaque 8-bit RGB image.
+The worker checks the HEIC brand, fully decodes the staged image and
+compares its dimensions, channel layout, bit depth and ICC profile before
+publication. Check `compression`, `full_decode` and `lossy` on the result.
+The encoder receives no source EXIF, XMP or auxiliary images. Keep the
+original for those fields and all additional frames. Use `use_srgb` for
+profiled grayscale. HEIC input supports only the 8-bit primary image at
+`page_index=0`. Check `primary_only`, `decoder` and `source_sha256`.
+
+```json
+{"name":"convert_image","arguments":{"input_path":"photos/*.heic","output_file":"copies/","output_format":"jpeg","profile":"use_srgb","background":"white"}}
 ```
 
 ### `rotate_image`
@@ -195,7 +221,7 @@ Use this when you need a fixed canvas with the image centered. Supply `width` an
 
 ### `prepare_image_batch`
 
-Use this when you need to apply one recipe to a directory. Supply `input_directory`, `output_directory`, and `recipe`. Use `.` for either configured root. The server scans that directory without recursing, tries supported images in path order, and uses each source stem plus the output extension. The recipe requires `output_format` and accepts the conversion options above and at most one of `scale_percent` or `fit`. If you omit sizing, it keeps the oriented dimensions. `dry_run` defaults to `false`. Set it to `true` to validate and preview paths and dimensions without writing or encoding outputs. The response includes `dry_run` and the planned path for each file. Duplicate destination names fail the request before processing. Individual file errors give a `partial` result.
+Use this when you need to apply one recipe to a directory. Supply `input_directory`, `output_directory`, and `recipe`. Use `.` for either configured root. The server scans that directory without recursing, tries supported images in path order, and uses each source stem plus the output extension. The recipe requires `output_format` and accepts the conversion options above and at most one of `scale_percent` or `fit`. If you omit sizing, it keeps the oriented dimensions. `dry_run` defaults to `false`. Set it to `true` to validate and preview paths and dimensions without writing or encoding outputs. The response includes `dry_run` and the planned path for each file. Duplicate destination names fail the request before processing. Individual file errors give a `partial` result. A known image extension with an invalid signature also gets an error row.
 
 ```json
 {"name":"prepare_image_batch","arguments":{"input_directory":"photos","output_directory":"web","dry_run":true,"recipe":{"scale_percent":75,"output_format":"jpeg"}}}
@@ -345,7 +371,7 @@ Use this when you need a tiled TIFF. Use `.tif` or `.tiff`. `tile_size` defaults
 | Resize with top-level `width`, `height`, or `fit_mode` | Use `scale_percent` or a `fit` box for resize. For crop-to-fill, use `thumbnail` with `mode: "fill"`. For a fixed canvas, use `pad_image`. |
 | Thumbnail with `fit_mode` or width-only aspect sizing | Use `mode: "fit"` or `"fill"`. A width alone selects a square box. For an aspect-preserving resize to a known width, compute a fit box from the dimensions returned by `get_info`. |
 | Rotate with `degrees` or flip with `direction: "both"` | Use the `rotation` enum. A 180-degree turn has the same geometry as flipping on both axes. |
-| Omit `output_file` or request arbitrary output formats | Supply a destination for exports. Use `convert_image` for JPEG, PNG, WebP or TIFF. Use `make_tiled_tiff` for pyramids. Use `get_info` to inspect without exporting. |
+| Omit `output_file` or request arbitrary output formats | Supply a destination for exports. Use `convert_image` for JPEG, PNG, WebP, TIFF or HEIC. Use `make_tiled_tiff` for pyramids. Use `get_info` to inspect without exporting. |
 | Convert or resize a folder with repeated calls | Use `prepare_image_batch` to preview or apply one recipe. Use a bounded input glob for other tools with `input_path`. |
 
 ## Archive variants
