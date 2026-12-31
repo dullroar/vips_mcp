@@ -643,6 +643,56 @@ def review_images(request, deadline):
     }
 
 
+def compare_renderings(request, deadline):
+    rows, state = [], {}
+    for pair in request.pairs[request.offset:request.offset + request.limit]:
+        ids = [pair.left.source_id, pair.right.source_id]
+        uid = hashlib.sha256(json.dumps(ids, separators=(",", ":")).encode()).hexdigest()
+        row = dict(pair_id=uid, original="unknown", removal_authorized=False, reasons=[])
+        rows.append(row)
+        stop = min(deadline, time.monotonic() + FILE_SECONDS)
+        with tempfile.TemporaryDirectory(prefix="vips-pair-") as work:
+            scratch = Path(work)
+            assets = {}
+            for side, item in (("left", pair.left), ("right", pair.right)):
+                facts = row[side] = dict(source_id=item.source_id)
+                try:
+                    root, path = locate(item.path)
+                    codec = snapshot(root, path, scratch, 0, stop, stem=side, allowed={"jpeg", "heic", "png"})
+                    source = scratch / f"{side}.{codec}"
+                    with source.open("rb") as f:
+                        digest = hashlib.file_digest(f, "sha256").hexdigest()
+                    facts.update(format=codec, sha256=digest, bytes=source.stat().st_size)
+                    if path.suffix.lower() not in {"jpeg": (".jpg", ".jpeg"), "heic": (".heic", ".heif"),
+                                                   "png": (".png",)}[codec]:
+                        row["reasons"].append(side + "_extension_mismatch")
+                    assets[side] = codec
+                except (ToolError, fs.Denied, OSError) as exc:
+                    row["reasons"].append(side + "_" + getattr(exc, "code", "unreadable"))
+            if len(assets) < 2:
+                row["status"] = "error"
+                continue
+            try:
+                decoder = review_decoder(state, stop) if "heic" in assets.values() else "libvips"
+                if not decoder:
+                    raise ToolError("unsupported_capability", "No HEIC decoder available.")
+                result = invoke_worker(scratch, dict(operation="compare_renderings", assets=assets,
+                                                     heif_fallback=decoder == "pillow-heif"), stop)
+                if result["status"] != "ok":
+                    raise ToolError(result["code"], "Comparison failed.")
+                for side in assets:
+                    row[side].update(result[side])
+                row.update(status="ok", assessment=result["assessment"])
+                row["reasons"].extend(result["reasons"])
+            except ToolError as exc:
+                row.update(status="error")
+                row["reasons"].append(exc.code)
+    end = request.offset + len(rows)
+    return dict(status="ok" if all(r["status"] == "ok" for r in rows) else "partial",
+                results=rows, total=len(request.pairs), next_offset=end if end < len(request.pairs) else None,
+                heic_decoder=state.get("report"))
+
+
 def run_job(name, request):
     if not JOBS.acquire(blocking=False):
         raise ToolError("native_failure", "The server already has two active jobs.")
@@ -652,6 +702,8 @@ def run_job(name, request):
             return {"status": "ok", **fs.list_roots(inputs=configured(), outputs=configured(output=True))}
         if name == "preflight_publish":
             return preflight_publish(request)
+        if name == "compare_renderings":
+            return compare_renderings(request, deadline)
         if isinstance(request, ReviewImages):
             return review_images(request, deadline)
         if name == "capabilities":

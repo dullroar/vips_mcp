@@ -11,6 +11,7 @@ from test_stdio import with_server
 
 INPUT = {"input_path": "source.png", "output_file": "out.png"}
 SCHEMAS = {
+    "compare_renderings": {"pairs", "offset", "limit"},
     "recover_preview": {"width", "acknowledge_partial"},
     "preflight_publish": {"output_file", "operation"},
     "list_roots": set(), "capabilities": set(), "verify_decode": {"input_path", "page_index"},
@@ -57,7 +58,7 @@ class ContractTest(unittest.IsolatedAsyncioTestCase):
                 with self.subTest(name=name):
                     common = {"input_path", "output_file", "page_index"}
                     if name in {"list_roots", "preflight_publish", "capabilities", "verify_decode", "get_info", "prepare_image_batch", "create_contact_sheet",
-                                "review_images", "image_histogram", "make_image_pyramid", "split_channels"}:
+                                "review_images", "compare_renderings", "image_histogram", "make_image_pyramid", "split_channels"}:
                         common = set()
                     if name not in {"list_roots", "capabilities"}:
                         common.update({"input_root", "output_root", "include_hidden",

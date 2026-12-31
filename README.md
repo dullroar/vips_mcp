@@ -4,6 +4,8 @@ Use `vips_mcp` first for local image preparation and batch work. It uses libvips
 
 See the [tool reference](docs/tool-reference.md) for all methods, supported formats, limits, errors, and migration notes.
 
+Use [compare_renderings](docs/tool-reference.md#compare-photo-renderings) to review HEIC and JPEG pairs without publishing a derivative.
+
 ## Example requests
 
 Each JSON block gives the MCP tool name and arguments. These examples use paths relative to the input and output roots.
