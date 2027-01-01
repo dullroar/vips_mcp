@@ -53,6 +53,8 @@ class CoreWorkflowsTest(unittest.IsolatedAsyncioTestCase):
         from PIL import Image
         photo = Image.new("RGB", (31, 19), (7, 40, 127))
         photo.putpixel((30, 18), (199, 31, 39))
+        photo.save(self.root / "photo.jpg", quality=96)
+        (self.root / "motion.jpg").write_bytes((self.root / "photo.jpg").read_bytes() + b"extra")
         for suffix in ("png", "gif", "tiff"):
             photo.save(self.root / f"in.{suffix}")
             photo.save(self.root / f"pages.{suffix}", save_all=True,
@@ -71,6 +73,22 @@ class CoreWorkflowsTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(decoded.convert("RGB").tobytes(), photo.tobytes())
                 await self.call(session, "convert_image", input_path=f"pages.{suffix}",
                                 output_file="bad.webp", error="unsupported_capability", **options)
+            await self.call(session, "convert_image", input_path="motion.jpg", output_file="motion.webp",
+                            error="unsupported_capability", **options)
+            for mode in ("lossless_checked", "photo"):
+                output = mode + ".webp"
+                result = await self.call(session, "convert_image", input_path="photo.jpg", output_file=output,
+                                         webp_mode=mode, output_format="webp")
+                self.assertEqual(result["lossy"], mode == "photo")
+                self.assertEqual(result["pixels_verified"], mode != "photo")
+                pair = dict(left=dict(source_id="jpeg", path="photo.jpg"),
+                            right=dict(source_id="webp", path=output))
+                report = await self.call(session, "compare_renderings", pairs=[pair])
+                row = report["results"][0]
+                self.assertFalse(row["removal_authorized"])
+                self.assertEqual(row["status"], "ok", row)
+                if mode == "lossless_checked":
+                    self.assertEqual(row["assessment"]["peak_error"], 0)
 
         await asyncio.wait_for(with_server(str(self.root), check), timeout=90)
 

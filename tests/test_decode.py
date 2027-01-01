@@ -277,7 +277,7 @@ class Conversion(unittest.IsolatedAsyncioTestCase):
                 for profile in ("preserve", "use_srgb"):
                     support = listing["profiles"][profile]
                     self.assertEqual(set(support["outputs"]), {"png", "jpeg", "webp", "tiff", "heic"})
-                    extra = ["lossless_checked"] if profile == "preserve" else []
+                    extra = ["lossless_checked", "photo"] if profile == "preserve" else []
                     self.assertEqual(support["webp_modes"], ["lossy", "lossless", *extra])
                 self.assertEqual(listing["formats"]["heic"]["compression"], "hevc")
 

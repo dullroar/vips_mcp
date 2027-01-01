@@ -154,7 +154,7 @@ conversion choices. A synthetic check cannot validate each source file.
 ### `convert_image`
 
 Use `webp_mode="lossless_checked"` with `output_format="webp"` and
-`profile="preserve"` for upright, single-image, unprofiled 8-bit PNG,
+`profile="preserve"` for upright, single-image, unprofiled 8-bit JPEG, PNG,
 GIF or simple strip TIFF input. This mode is specific to `convert_image`.
 The worker strips metadata, decodes the staged result and compares every
 RGB and alpha sample, including RGB at zero alpha. Gray expands to equal
@@ -165,6 +165,15 @@ Keep a separate source metadata record. Review color, ancillary data and
 net bytes saved before choosing the derivative for use. This check covers
 decoded pixels only. It does not prove visual equivalence across color
 managers or establish that the original is safe to remove.
+
+For JPEG alone, `webp_mode="photo"` uses lossy WebP quality 92 at the
+original size. The same input restrictions apply. Both new modes send
+only decoded samples to the Pillow WebP encoder to avoid synthetic EXIF.
+Photo mode checks the decoded layout and returns `lossy=true` and
+`pixels_verified=false`. Use `compare_renderings` for sampled differences.
+Inspect fine detail and compare total bytes with the original JPEG.
+For both modes, first verify the complete separate JPEG marker record.
+Do not use motion photos, multi-picture files or JPEGs with extra data.
 
 Set `output_format` to `jpeg`, `png`, `webp`, `tiff` or `heic` and use the matching extension. TIFF produces a lossless tiled Deflate copy with a `.tif` or `.tiff` extension. Use `make_tiled_tiff` for pyramid settings. JPEG uses quality 85. PNG uses 8-bit lossless output. WebP defaults to lossy quality 82 and accepts `webp_mode: "lossless"` or `"lossy"`. `profile` defaults to `preserve` and also accepts `use_srgb`. Supply an opaque `background` when exporting an alpha image to JPEG or HEIC. The server rejects `background` with PNG, WebP or TIFF and `webp_mode` with other formats. WebP can change RGB values under fully transparent pixels.
 
@@ -416,7 +425,8 @@ all reasons. Join on `pair_id` and verify both SHA-256 values and sizes.
 The metadata call supplies capture time, fractions and tag differences.
 No output file is published. An assessment cannot authorize removal.
 
-- The worker reads JPEG, HEIC primary images and opaque PNG by signature.
+- The worker reads JPEG, HEIC primary images, opaque PNG and opaque
+  single-image WebP by signature.
   It reports extension conflicts. HEIC capability checks run once per
   page after snapshot authorization. Check the actual decoder, source
   depth, display dimensions, orientation and profile digest on each side.

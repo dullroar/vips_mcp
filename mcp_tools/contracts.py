@@ -104,11 +104,11 @@ class ConvertOptions(StrictModel):
 class Convert(ImageOutput, ConvertOptions):
     """Write JPEG, PNG, WebP, TIFF or HEIC. For a glob, name an output directory. See list_image_formats."""
 
-    webp_mode: Literal["lossy", "lossless", "lossless_checked"] | None = None
+    webp_mode: Literal["lossy", "lossless", "lossless_checked", "photo"] | None = None
 
     @model_validator(mode="after")
-    def check_lossless(self):
-        if self.webp_mode == "lossless_checked" and (self.profile != "preserve" or self.page_index):
+    def check_still(self):
+        if self.webp_mode in {"lossless_checked", "photo"} and (self.profile != "preserve" or self.page_index):
             raise ValueError("Checked WebP requires an unchanged single image.")
         return self
 
