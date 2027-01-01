@@ -24,6 +24,13 @@ Use `get_info`, `verify_decode` and `metadata.read_metadata` to check each
 result. See [HEIC support](docs/tool-reference.md#decoder-evidence) for
 the default decoder and the native-only setting.
 
+For a single upright, unprofiled JPEG, PNG, GIF or simple TIFF, try
+`convert_image` with `output_format="webp"` and `webp_mode="lossless_checked"`.
+The worker verifies the full decoded pixels before publication. Keep the
+source metadata in a separate verified record. Count its size too.
+For JPEG, also compare a lossy `webp_mode="photo"` or HEIC copy with
+`compare_renderings`. An exact-pixel WebP can be larger than the JPEG.
+
 ## Example requests
 
 Each JSON block gives the MCP tool name and arguments. These examples use paths relative to the input and output roots.

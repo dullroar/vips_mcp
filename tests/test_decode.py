@@ -14,6 +14,16 @@ from test_stdio import with_server
 
 
 class Integrity(unittest.IsolatedAsyncioTestCase):
+    def test_checked_webp_requires_all_samples(self):
+        from mcp_tools.worker import ToolError, verify_samples
+        gray = pyvips.Image.black(2, 2).copy(interpretation="b-w")
+        rgb = pyvips.Image.black(2, 2, bands=3).copy(interpretation="srgb")
+        verify_samples(gray, rgb.bandjoin(255))
+        with self.assertRaises(ToolError):
+            verify_samples(rgb.bandjoin(0), rgb.new_from_image([1, 0, 0]).bandjoin(0))
+        with self.assertRaises(ToolError):
+            verify_samples(gray, rgb.bandjoin(254))
+
     async def test_mcp_21_24_decode(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -267,7 +277,8 @@ class Conversion(unittest.IsolatedAsyncioTestCase):
                 for profile in ("preserve", "use_srgb"):
                     support = listing["profiles"][profile]
                     self.assertEqual(set(support["outputs"]), {"png", "jpeg", "webp", "tiff", "heic"})
-                    self.assertEqual(support["webp_modes"], ["lossy", "lossless"])
+                    extra = ["lossless_checked", "photo"] if profile == "preserve" else []
+                    self.assertEqual(support["webp_modes"], ["lossy", "lossless", *extra])
                 self.assertEqual(listing["formats"]["heic"]["compression"], "hevc")
 
                 options = dict(input_path="assets/blue.png", output_format="heic", profile="use_srgb")

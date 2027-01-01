@@ -46,7 +46,7 @@ The amd64 image reported `vips-8.14.1`, Python `3.12.16`, and Debian packages `l
 | --- | --- | --- | --- |
 | JPEG | `image/jpeg` | `jpegload` | `jpegsave`, Q 85, explicit chroma subsampling on |
 | PNG | `image/png` | `pngload` | `pngsave`, compression 6, non-palette 8-bit |
-| WebP | `image/webp` | `webpload` | `webpsave`, Q 82 or explicit lossless |
+| WebP | `image/webp` | `webpload` | `webpsave`, Q 82 or explicit lossless. Checked and photo modes use Pillow with decoded samples only, then libvips for independent read-back. |
 | TIFF | `image/tiff` | `tiffload` | `tiffsave` with tiled Deflate |
 | HEIC | `image/heic` | `pillow-heif` or `heifload` | `pillow-heif`, HEVC Q 80, opaque 8-bit RGB |
 | GIF | `image/gif` | `gifload` | Input only |
@@ -80,7 +80,7 @@ Ranges in this section are inclusive. Inputs with discrete counts or coordinates
 | `get_info` | `input_path`, optional `page_index=0` | `input_path="oriented.jpg"`. Read bounded `vipsheader -f` fields. Return stored and oriented dimensions, `mime_type`, `pixel_format`, `interpretation`, `bands`, `has_alpha`, `orientation` (1–8, default 1), `page_index`, `page_count` (default 1), `icc_present` and finite capability notices. |
 | `resize_image` | Exactly one of `scale_percent` (integer 1–400) or `fit={width,height,allow_upscale=false}` | `scale_percent=75` for 320 × 160 → 240 × 120. Use `resize` for scale, oriented `thumbnail` or equivalent for fit. |
 | `thumbnail` | `width` required, `height=width`, `mode=fit\|fill` default fit, `crop=centre\|attention` for fill, default centre, `allow_upscale=false` | `width=64,mode="fill",crop="attention"` makes a 64 × 64 PNG. Use `thumbnail --crop attention` and explicit bounds. |
-| `convert_image` | `output_format=jpeg\|png\|webp\|tiff\|heic` required, `webp_mode=lossy\|lossless` default lossy for WebP only, `profile=preserve\|use_srgb` default preserve, optional opaque `background` for JPEG or HEIC | `output_format="jpeg",background="white"` uses `flatten` and `jpegsave`. `output_format="png"` keeps alpha. |
+| `convert_image` | `output_format=jpeg\|png\|webp\|tiff\|heic` required, `webp_mode=lossy\|lossless\|lossless_checked\|photo` default lossy for WebP only, `profile=preserve\|use_srgb` default preserve, optional opaque `background` for JPEG or HEIC | Checked WebP requires `preserve` and a simple still JPEG, PNG, GIF or TIFF. Photo mode accepts JPEG only and uses lossy Q 92. Save metadata separately. |
 | `rotate_image` | `rotation=auto\|90\|180\|270` default auto, with angles in degrees clockwise | `rotation=90` uses `autorot` followed by `rot d90`. Auto only applies stored orientation. |
 | `flip_image` | Required `direction=horizontal\|vertical` | `direction="horizontal"` calls `flip` after orientation. |
 | `crop_image` | `left,top` in 0–16,383, `width,height` under the output bounds, rectangle entirely inside the oriented source | `left=240,top=30,width=60,height=100` calls `extract_area`. |

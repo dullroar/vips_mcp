@@ -28,8 +28,10 @@ def _read(source, codec, fallback):
     if codec == "heic" and fallback:
         image, evidence = decode.heif_primary(source)
     else:
-        loader = {"jpeg": "jpegload", "heic": "heifload", "png": "pngload"}[codec]
+        loader = {"jpeg": "jpegload", "heic": "heifload", "png": "pngload", "webp": "webpload"}[codec]
         image = pyvips.Operation.call(loader, str(source), fail_on="warning")
+        if codec == "webp" and metadata(image, "n-pages", 1) != 1:
+            raise ToolError("unsupported_capability", "Use a single still WebP.")
         evidence.update(loader=loader, source_depth=metadata(image, "heif-bitdepth", 8))
     orientation = metadata(image, "orientation", 1)
     if orientation not in range(1, 9):

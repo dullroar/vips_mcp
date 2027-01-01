@@ -660,13 +660,13 @@ def compare_renderings(request, deadline):
                 facts = row[side] = dict(source_id=item.source_id)
                 try:
                     root, path = locate(item.path)
-                    codec = snapshot(root, path, scratch, 0, stop, stem=side, allowed={"jpeg", "heic", "png"})
+                    codec = snapshot(root, path, scratch, 0, stop, stem=side, allowed={"jpeg", "heic", "png", "webp"})
                     source = scratch / f"{side}.{codec}"
                     with source.open("rb") as f:
                         digest = hashlib.file_digest(f, "sha256").hexdigest()
                     facts.update(format=codec, sha256=digest, bytes=source.stat().st_size)
                     if path.suffix.lower() not in {"jpeg": (".jpg", ".jpeg"), "heic": (".heic", ".heif"),
-                                                   "png": (".png",)}[codec]:
+                                                   "png": (".png",), "webp": (".webp",)}[codec]:
                         row["reasons"].append(side + "_extension_mismatch")
                     assets[side] = codec
                 except (ToolError, fs.Denied, OSError) as exc:
