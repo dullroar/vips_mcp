@@ -486,6 +486,34 @@ def save_heic(image, output, limit):
         raise ToolError("native_failure", "Cannot encode and verify this HEIC.") from exc
 
 
+def check_still(source, codec, image, orientation, pages):
+    """Do not silently turn the first frame or a color transform into a preservation claim."""
+    from PIL import Image
+    if (codec not in {"png", "gif", "tiff"} or pages != 1 or orientation != 1
+            or metadata(image, "n-subifds", 0) or image.get_typeof("icc-profile-data")):
+        raise ToolError("unsupported_capability", "Choose a single upright unprofiled PNG, GIF or TIFF.")
+    # Some libvips builds report APNG and pyramids as a single page.
+    with Image.open(source, formats=(codec.upper(),)) as header:
+        if (getattr(header, "is_animated", False) or header.info.get("icc_profile")
+                or header.info.get("loop") is not None
+                or (codec == "tiff" and (330 in header.tag_v2 or 322 in header.tag_v2))):
+            raise ToolError("unsupported_capability", "Keep animated, tiled, profiled or layered sources.")
+
+
+def rgba_samples(image):
+    if image.interpretation == "b-w":
+        gray = image[0]
+        rgb = gray.bandjoin([gray, gray])
+        return rgb.bandjoin(image[1] if image.bands == 2 else 255)
+    return image.bandjoin(255) if image.bands == 3 else image
+
+
+def verify_samples(image, encoded):
+    if (not layout_supported(encoded) or (image.width, image.height) != (encoded.width, encoded.height)
+            or (rgba_samples(image) != rgba_samples(encoded)).max() != 0):
+        raise ToolError("native_failure", "Decoded WebP pixels differ. Keep the original.")
+
+
 def save(image, output, codec, request, limit):
     if codec == "heic":
         encoded = save_heic(image, output, limit)
@@ -502,6 +530,8 @@ def save(image, output, codec, request, limit):
                 target, tile=True, tile_width=request["tile_size"], tile_height=request["tile_size"],
                 compression="deflate", pyramid=request["pyramid"], subifd=request["pyramid"],
             )
+        elif request["webp_mode"] == "lossless_checked":
+            image.webpsave_target(target, Q=82, lossless=True, strip=True)
         else:
             image.webpsave_target(target, Q=82, lossless=request["webp_mode"] == "lossless")
 
@@ -509,6 +539,9 @@ def save(image, output, codec, request, limit):
     # Check the encoded header through the same fixed loader.
     encoded = load(output, codec)
     info = image_info(encoded, codec)
+    if codec == "webp" and request["webp_mode"] == "lossless_checked":
+        verify_samples(image, encoded)
+        info.update(full_decode=True, pixels_verified=True, metadata_policy="sidecar_required")
     if codec == "tiff":
         info.update(
             tile_width=request["tile_size"], tile_height=request["tile_size"],
@@ -550,6 +583,8 @@ def conversion_formats(scratch, caps):
                 profile["webp_modes"] = [mode for mode, valid in (
                     ("lossy", codec in profile["outputs"]),
                     ("lossless", probe_output(sample, path.with_suffix(".lossless"), codec, name, "lossless")),
+                    ("lossless_checked", name == "preserve" and probe_output(
+                        sample, path.with_suffix(".checked"), codec, name, "lossless_checked")),
                 ) if valid]
         item["available"] = any(codec in profile["outputs"] for profile in profiles.values())
         if not item["available"]:
@@ -777,6 +812,8 @@ def execute(scratch, payload):
                 info = decode.verify(image, codec, source, info, check_profile, layout_supported)
         else:
             check_layout(image, preserve_invalid_profile=operation == "strip_icc")
+            if operation == "convert_image" and request.get("webp_mode") == "lossless_checked":
+                check_still(source, codec, image, orientation, pages)
             image = image.autorot()
             if operation == "compose_overlay":
                 image = compose_overlay(image, overlay, request)

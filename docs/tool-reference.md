@@ -153,6 +153,19 @@ conversion choices. A synthetic check cannot validate each source file.
 
 ### `convert_image`
 
+Use `webp_mode="lossless_checked"` with `output_format="webp"` and
+`profile="preserve"` for upright, single-image, unprofiled 8-bit PNG,
+GIF or simple strip TIFF input. This mode is specific to `convert_image`.
+The worker strips metadata, decodes the staged result and compares every
+RGB and alpha sample, including RGB at zero alpha. Gray expands to equal
+RGB channels. Missing alpha counts as opaque. A mismatch prevents publication.
+Success returns `pixels_verified=true`, `full_decode=true` and
+`metadata_policy="sidecar_required"`. A dry run cannot verify pixels.
+Keep a separate source metadata record. Review color, ancillary data and
+net bytes saved before choosing the derivative for use. This check covers
+decoded pixels only. It does not prove visual equivalence across color
+managers or establish that the original is safe to remove.
+
 Set `output_format` to `jpeg`, `png`, `webp`, `tiff` or `heic` and use the matching extension. TIFF produces a lossless tiled Deflate copy with a `.tif` or `.tiff` extension. Use `make_tiled_tiff` for pyramid settings. JPEG uses quality 85. PNG uses 8-bit lossless output. WebP defaults to lossy quality 82 and accepts `webp_mode: "lossless"` or `"lossy"`. `profile` defaults to `preserve` and also accepts `use_srgb`. Supply an opaque `background` when exporting an alpha image to JPEG or HEIC. The server rejects `background` with PNG, WebP or TIFF and `webp_mode` with other formats. WebP can change RGB values under fully transparent pixels.
 
 ```json
