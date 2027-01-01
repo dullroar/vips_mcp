@@ -20,14 +20,15 @@ Check that `heic` appears in the selected profile's `outputs`.
 ```
 
 HEIC exports are lossy, single-image derivatives. Keep the originals.
-Use `get_info`, `verify_decode` and `metadata.read_metadata` to check each
+Use `get_info`, `verify_decode` and `file_metadata.read_metadata` to check each
 result. See [HEIC support](docs/tool-reference.md#decoder-evidence) for
 the default decoder and the native-only setting.
 
 For a single upright, unprofiled JPEG, PNG, GIF or simple TIFF, try
 `convert_image` with `output_format="webp"` and `webp_mode="lossless_checked"`.
-The worker verifies the full decoded pixels before publication. Keep the
-source metadata in a separate verified record. Count its size too.
+The worker verifies the decoded pixels and strips embedded metadata.
+Keep the original. A checked WebP is a derivative, even with a verified
+sidecar. See [what the check covers](docs/tool-reference.md#convert_image).
 For JPEG, also compare a lossy `webp_mode="photo"` or HEIC copy with
 `compare_renderings`. An exact-pixel WebP can be larger than the JPEG.
 
@@ -55,7 +56,11 @@ Make a square catalog thumbnail with an attention crop.
 
 ## Run over local stdio
 
-Use Python 3.11 or later for MCP 2.4.1. Install libvips for the `pyvips` worker. The [backend checks](docs/backend-notes.md#build-and-sources) also use the libvips command-line tools. Run these commands from the repository root on Linux or macOS.
+Use Python 3.11 or later and install the MCP version range in
+[`requirements.txt`](requirements.txt). Install libvips for the `pyvips` worker.
+The [backend checks](docs/backend-notes.md#build-and-sources) also use the
+libvips command-line tools. Run these commands from the repository root on
+Linux or macOS.
 
 ```sh
 python3 -m venv .venv
@@ -156,4 +161,5 @@ writers. These checks do not isolate the process from other local programs.
   If the probe fails, Windows paths remain unavailable.
 
 The versioned policy ships as `mcp_fs_policy.py` and `mcp_windows.py` with a shared
-conformance suite. Keep these files identical across the six repositories.
+conformance suite. Check each peer's root policy before a handoff.
+When you change shared path rules, run the conformance tests in each affected repository.

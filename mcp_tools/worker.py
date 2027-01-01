@@ -13,6 +13,7 @@ from .contracts import EXTENSIONS, MAX_PIXELS, MIME_TYPES, ToolError
 
 MAX_AXIS = 16_384
 MAX_OUTPUT_AXIS = 8192
+MAX_SOURCE_PAGES = 32
 LOADERS = {
     "heic": "heifload",
     "jpeg": "jpegload",
@@ -81,6 +82,9 @@ def source_info(image, codec, orientation, page, pages):
     width, height = info["width"], info["height"]
     if orientation in {5, 6, 7, 8}:
         info.update(width=height, height=width)
+    notices = [] if layout_supported(image) else ["unsupported_pixel_layout"]
+    if codec == "gif" and pages > MAX_SOURCE_PAGES:
+        notices.append("gif_inspection_only")
     return {
         **info,
         "stored_width": width,
@@ -90,7 +94,7 @@ def source_info(image, codec, orientation, page, pages):
         "page_count": pages,
         "pixel_format": image.format,
         "interpretation": image.interpretation,
-        "capability_notices": [] if layout_supported(image) else ["unsupported_pixel_layout"],
+        "capability_notices": notices,
     }
 
 
@@ -718,10 +722,12 @@ def make_pyramid(image, scratch, request, byte_limit, file_byte_limit):
     }
 
 
-def select_page(source, codec, page, *, facts_only=False):
+def select_page(source, codec, page, *, facts_only=False, inspect_gif=False):
     first = load(source, codec)
     pages = metadata(first, "n-pages", 1)
-    if not 1 <= pages <= 32 or page >= pages:
+    # gifload exposes the full count on frame zero with n=1.
+    header_only = inspect_gif and codec == "gif" and page == 0
+    if pages < 1 or page >= pages or (pages > MAX_SOURCE_PAGES and not header_only):
         raise ToolError("invalid_input", "The source page count or selected page is out of range.")
     image = load(source, codec, page) if page else first
     if not facts_only:
@@ -814,7 +820,10 @@ def execute(scratch, payload):
             image, evidence = decode.heif_primary(source, payload["pixel_limit"], maximum)
             orientation, pages = 1, 1
         else:
-            image, orientation, pages = select_page(source, codec, page, facts_only=operation == "verify_decode")
+            image, orientation, pages = select_page(
+                source, codec, page, facts_only=operation == "verify_decode",
+                inspect_gif=operation == "get_info" or review,
+            )
             if operation == "verify_decode" and (
                 max(image.width, image.height) > MAX_AXIS or image.width * image.height > MAX_PIXELS
             ):
@@ -834,6 +843,8 @@ def execute(scratch, payload):
         pixels = selected_pixels
         if review:
             evidence["source"] = source_info(image, codec, orientation, page, pages)
+            if codec == "gif" and pages > MAX_SOURCE_PAGES:
+                raise ToolError("invalid_input", "The GIF exceeds the frame limit for thumbnails.")
         if operation == "recover_preview":
             check_layout(image)
             preview = image.autorot().thumbnail_image(request["width"], height=request["width"],

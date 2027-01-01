@@ -226,7 +226,7 @@ class ColorProfile(ImageOutput):
 
 
 class Info(ImageInput):
-    """Inspect the selected image page without exporting an image."""
+    """Inspect one page without exporting. Page 0 reports the full GIF frame count even above 32."""
 
 
 class PreflightPublish(StrictModel):
