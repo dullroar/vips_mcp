@@ -1,6 +1,6 @@
 ---
 id: 01-discovery
-status: pending
+status: done
 depends_on: []
 touches:
   - plans/AGENTS.md
@@ -17,9 +17,9 @@ lane: none
 gate: python3 scripts/build_indexes.py && PYTHONPATH=tests python3 -m unittest -v test_suite_discovery test_tool_contract
 requirements: [R1, R2]
 test_level: full
-claimed_by: ""
-claimed_at: ""
-evidence: "2027-01-01 | 218dc52 | 21 tests, 0 failures, 0 skips. See Record."
+claimed_by: codex cli-default
+claimed_at: "2027-01-02T04:10:36Z"
+evidence: gate passed 2027-01-02 at tree 8c93d25f8c5d (driver-verified)
 ---
 
 # Serve v1 discovery and preserve native calls
