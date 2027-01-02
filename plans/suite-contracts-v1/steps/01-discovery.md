@@ -1,6 +1,6 @@
 ---
 id: 01-discovery
-status: pending
+status: done
 depends_on: []
 touches:
   - plans/AGENTS.md
@@ -17,9 +17,9 @@ lane: none
 gate: python3 scripts/build_indexes.py && PYTHONPATH=tests python3 -m unittest -v test_suite_discovery test_tool_contract
 requirements: [R1, R2]
 test_level: full
-claimed_by: ""
-claimed_at: ""
-evidence: ""
+claimed_by: codex cli-default
+claimed_at: "2027-01-02T04:10:36Z"
+evidence: gate passed 2027-01-02 at tree 8c93d25f8c5d (driver-verified)
 ---
 
 # Serve v1 discovery and preserve native calls
@@ -77,6 +77,49 @@ roster. The new tests work in Docker discovery and outside the plan.
 
 Record the command, result, date, revision and skips in evidence. Follow
 the [goal](../goal.md) for incomplete work. Commit on the step branch.
+
+### Evidence for 2027-01-01
+
+Base `2b88b6a`. Implementation `218dc52acec861fe552bf5c4cf2691520409c0b4`.
+
+- `git status --short --branch` and `git log -5 --oneline` showed a clean
+  step branch at the seed. `python3 scripts/plan_preflight.py plans/suite-contracts-v1`
+  reported zero errors and zero notes.
+- `cat`, `head`, `sed`, `rg`, `ls`, `wc` and `git ls-files` located the
+  schemas, dispatch, probes, filesystem checks and test owners.
+  `printenv REPOS_ROOT RALPH_WORK` found only one variable. Neither was
+  needed. `date -I` gave the date above.
+- `python3 -c` probes found MCP 2.4.1 and its jsonschema dependency.
+  The first context lookup raised `AttributeError` for `mcp.server.Context`.
+  Inspection of the call handler confirmed `context.protocol_version`.
+  The initial digest comparison found one difference in 32 tools,
+  `capabilities`. The new direct call returned 20 rows and no warnings.
+  `sha256sum` confirmed that all five copies match the supplied files.
+- `PYTHONPATH=tests python3 -m unittest -v test_suite_discovery.Discovery`
+  ran two direct tests in the sandbox. Three stdio tests timed out.
+  `pgrep` found no matching process in a separate sandbox.
+  `timeout 5s python3 -c 'import anyio; anyio.run(anyio.to_thread.run_sync, lambda: 1)'`
+  exited 124 inside the sandbox and 0 outside. The same discovery command
+  ran all five tests outside the sandbox with no errors.
+- `PYTHONPATH=tests python3 -m unittest -v test_suite_discovery.WebPHandoff`
+  ran four tests with no errors. These tests use synthetic receipts.
+  They do not authorize transfer or verify a final file.
+- The gate ran once in order. `python3 scripts/build_indexes.py` exited 0.
+  `git diff -- plans/AGENTS.md` showed only the new plan entry.
+  `PYTHONPATH=tests python3 -m unittest -v test_suite_discovery test_tool_contract`
+  exited 0 outside the sandbox. It ran 21 tests in 8.238 seconds with
+  no skips. Stdio used private temporary working directories.
+- `git add` staged the ten listed files. `git diff --check`,
+  `git diff --cached --check` and `python3 scripts/check_context.py`
+  exited 0. `git diff --cached --stat` showed ten files.
+  `git commit` recorded the implementation. The secret guard found
+  no issues. `git rev-parse HEAD` and `git diff --name-only 2b88b6a HEAD`
+  confirmed the revision and scope. `git grep` found no plan references
+  in the runtime, discovery tests or copied examples.
+
+No focused check was skipped. The driver owns the full level, including
+`bash scripts/test_docker.sh`. Docker packaging and full regression
+coverage remain unverified until the driver runs that level.
 
 ## Resume notes
 
