@@ -58,7 +58,13 @@ class Discovery(unittest.IsolatedAsyncioTestCase):
             # Pin the complete reviewed roster independently of the server's copy.
             path = Path(__file__).resolve().parents[1] / "mcp_tools" / "descriptors.json"
             reviewed = json.loads(path.read_text(encoding="utf-8"))
+            pixels = reviewed.pop("verify_webp_pixels")
             self.assertEqual(digest(reviewed), "4c3741931a8b4d7fb9d3c127e95a6321316b3e827c044a815bfb1699ac8b07d8")
+            self.assertEqual(digest(pixels), "2711a6909a94cd03e7f06355a45df00287856a4b669e19e3896fb028d471f808")
+            self.assertEqual(pixels["schema_digest"], "f272200f880ed83546379b898bd8a44a2abfeca2f6dc6fc0cc28318526dbc610")
+            reviewed["verify_webp_pixels"] = pixels
+            self.assertEqual(await self.query(client, dict(V1, tool="verify_webp_pixels")),
+                             dict(EXAMPLE["response"], operations=[pixels]))
             self.assertEqual(set(catalog), set(reviewed))
             names = sorted(reviewed)
             for name, tool in catalog.items():
