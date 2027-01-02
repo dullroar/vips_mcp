@@ -14,7 +14,9 @@ SCHEMAS = {
     "compare_renderings": {"pairs", "offset", "limit"},
     "recover_preview": {"width", "acknowledge_partial"},
     "preflight_publish": {"output_file", "operation"},
-    "list_roots": set(), "capabilities": set(), "list_image_formats": set(), "verify_decode": {"input_path", "page_index"},
+    "list_roots": set(), "capabilities": {"contract_version", "tool", "limit", "cursor"},
+    "list_image_formats": set(), "verify_decode": {"input_path", "page_index"},
+    "verify_webp_pixels": {"source", "final", "source_sha256", "final_sha256", "preview_sha256"},
     "get_info": {"input_path", "page_index"},
     "review_images": {"input_paths", "output_directory", "width", "dry_run", "start_index",
                       "max_input_pixels", "max_input_bytes"},
@@ -58,7 +60,7 @@ class ContractTest(unittest.IsolatedAsyncioTestCase):
                 with self.subTest(name=name):
                     common = {"input_path", "output_file", "page_index"}
                     if name in {"list_roots", "list_image_formats", "preflight_publish", "capabilities", "verify_decode", "get_info", "prepare_image_batch", "create_contact_sheet",
-                                "review_images", "compare_renderings", "image_histogram", "make_image_pyramid", "split_channels"}:
+                                "verify_webp_pixels", "review_images", "compare_renderings", "image_histogram", "make_image_pyramid", "split_channels"}:
                         common = set()
                     if name not in {"list_roots", "capabilities", "list_image_formats"}:
                         common.update({"input_root", "output_root", "include_hidden",

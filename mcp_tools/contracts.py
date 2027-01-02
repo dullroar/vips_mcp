@@ -9,6 +9,7 @@ MAX_BATCH_PIXELS = 160_000_000
 MAX_BATCH_FILES = 32
 MAX_REVIEW_BYTES = 256 * 1024**2
 PathValue = Annotated[str, Field(min_length=1, max_length=512)]
+Sha256 = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$", max_length=64)]
 Axis = Annotated[int, Field(ge=1, le=8192)]
 PageIndex = Annotated[int, Field(ge=0, le=31)]
 Channel = Annotated[int, Field(ge=0, le=255)]
@@ -397,7 +398,21 @@ class ImageFormats(StrictModel):
 
 
 class Capabilities(StrictModel):
-    """Discover image readers, HEIC fallback and write extensions. Use review_images for mixed batches."""
+    """Probe image support with no arguments. Set contract_version to 1 to list tool contracts."""
+
+    contract_version: Literal[1] = Field(default=None)
+    tool: str = Field(default=None, pattern=r"^[a-z][a-z0-9_-]{0,63}$")
+    limit: int = Field(default=20, ge=1, le=100)
+    cursor: str = Field(default=None, min_length=1, max_length=4096)
+
+    @model_validator(mode="before")
+    @classmethod
+    def check_query(cls, value):
+        from .suite_advertise import valid_request
+
+        if value != {} and not valid_request(value):
+            raise ValueError("Invalid discovery request.")
+        return value
 
 
 class Recovery(ImageOutput):
@@ -411,6 +426,16 @@ class Verify(ImageInput):
     """Force full decode of the selected page. Treat warnings as preservation failures."""
 
 
+class VerifyWebpPixels(StrictModel):
+    """Compare a JPEG or PNG with a lossless WebP. Omit preview_sha256 for a staged check only."""
+
+    source: PathValue
+    final: PathValue
+    source_sha256: Sha256
+    final_sha256: Sha256
+    preview_sha256: Sha256 = Field(default=None)
+
+
 TOOLS = {
     "recover_preview": Recovery,
     "capabilities": Capabilities,
@@ -418,6 +443,7 @@ TOOLS = {
     "list_roots": ListRoots,
     "preflight_publish": PreflightPublish,
     "verify_decode": Verify,
+    "verify_webp_pixels": VerifyWebpPixels,
     "get_info": Info,
     "review_images": ReviewImages,
     "compare_renderings": CompareRenderings,

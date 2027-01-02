@@ -35,6 +35,7 @@ MAX_SCRATCH_BYTES = 512 * MIB
 MAX_DIRECTORY_ENTRIES = 4096
 FILE_SECONDS = 30
 JOB_SECONDS = 120
+WEBP_VERIFY_SECONDS = 1800
 JOBS = threading.BoundedSemaphore(2)
 SERVER_DIR = Path(__file__).resolve().parents[1]
 
@@ -695,11 +696,93 @@ def compare_renderings(request, deadline):
                 heic_decoder=state.get("report"))
 
 
+def pair_identity(path):
+    # Discovery checks reject links even when a link stays inside the grant.
+    fs.check(path, discover=True)
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise ToolError("invalid_input", "Use separate regular files without links.")
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def pair_digest(stream, deadline):
+    digest = hashlib.sha256()
+    while chunk := stream.read(MIB):
+        remaining(deadline)
+        if stream.tell() > MAX_SOURCE_BYTES:
+            raise ToolError("invalid_input", "A file exceeded its byte limit.")
+        digest.update(chunk)
+    return dict(size=stream.tell(), sha256=digest.hexdigest())
+
+
+def verify_webp_pixels(request, deadline):
+    # The server removes these options before request validation and enters scope.
+    scope = fs._request.get() or {}
+    if any(scope.get(key) for key in ("include_hidden", "allow_hydration", "allow_appdata_write")):
+        raise ToolError("invalid_input", "Use standard read access for this pair.")
+    for value in (request.source, request.final):
+        if local_path(value).parts[0] == "~":
+            raise ToolError("invalid_input", "Use exact relative paths.")
+    root, source = locate(request.source)
+    other, final = locate(request.final)
+    if root != other or source == final:
+        raise ToolError("invalid_input", "Use two files under one input root.")
+
+    with tempfile.TemporaryDirectory(prefix="vips-pixels-") as work:
+        scratch = Path(work).resolve()
+        budget = MAX_SCRATCH_BYTES - 65_536
+        identities = {path: pair_identity(root / path) for path in (source, final)}
+        assets, files = {}, {}
+        for stem, path, allowed, expected in (
+            ("source", source, {"jpeg", "png"}, request.source_sha256),
+            ("final", final, {"webp"}, request.final_sha256),
+        ):
+            codec = snapshot(root, path, scratch, 0, deadline, stem=stem, allowed=allowed, budget=budget)
+            with (scratch / f"{stem}.{codec}").open("rb") as stream:
+                files[path] = pair_digest(stream, deadline)
+            if files[path]["sha256"] != expected or pair_identity(root / path) != identities[path]:
+                raise ToolError("invalid_input", "The file does not match its pinned identity.")
+            budget -= files[path]["size"]
+            assets[stem] = codec
+
+        result = invoke_worker(scratch, dict(operation="verify_webp_pixels", assets=assets,
+                                             staged=request.preview_sha256 is None,
+                                             pixel_limit=MAX_BATCH_PIXELS), deadline)
+        if result["status"] == "error":
+            return result
+        proof = "encoder" if request.preview_sha256 is None else "pixels"
+        if result["status"] != "ok" or not result.get("reader") or not result.get(proof):
+            raise ToolError("native_failure", "The worker returned incomplete evidence.")
+        # A successful decode of a snapshot cannot cover a later edit or replacement.
+        for path, identity in identities.items():
+            if pair_identity(root / path) != identity:
+                raise ToolError("invalid_input", "A file changed during verification.")
+            with open_input(root, path) as stream:
+                if pair_digest(stream, deadline) != files[path]:
+                    raise ToolError("invalid_input", "A file changed during verification.")
+        if any(pair_identity(root / path) != identity for path, identity in identities.items()):
+            raise ToolError("invalid_input", "A file changed during verification.")
+        remaining(deadline)
+        if request.preview_sha256 is None:
+            return dict(status="ok", encoder=result["encoder"], pixel_reader=result["reader"],
+                        staged=files[final])
+        return dict(status="ok", pixels=dict(
+            status="verified", preview_sha256=request.preview_sha256,
+            source_sha256=files[source]["sha256"], final_sha256=files[final]["sha256"],
+            reader=result["reader"], **result["pixels"],
+        ))
+
+
 def run_job(name, request):
     if not JOBS.acquire(blocking=False):
         raise ToolError("native_failure", "The server already has two active jobs.")
-    deadline = time.monotonic() + JOB_SECONDS
+    deadline = time.monotonic() + (WEBP_VERIFY_SECONDS if name == "verify_webp_pixels" else JOB_SECONDS)
     try:
+        if name == "verify_webp_pixels":
+            try:
+                return verify_webp_pixels(request, deadline)
+            except OSError as exc:
+                raise ToolError("native_failure", "Cannot read the WebP pair.") from exc
         if name == "list_roots":
             return {"status": "ok", **fs.list_roots(inputs=configured(), outputs=configured(output=True))}
         if name == "preflight_publish":
