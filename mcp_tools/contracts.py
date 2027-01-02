@@ -104,6 +104,14 @@ class ConvertOptions(StrictModel):
 class Convert(ImageOutput, ConvertOptions):
     """Write JPEG, PNG, WebP, TIFF or HEIC. For a glob, name an output directory. See list_image_formats."""
 
+    webp_mode: Literal["lossy", "lossless", "lossless_checked", "photo"] | None = None
+
+    @model_validator(mode="after")
+    def check_still(self):
+        if self.webp_mode in {"lossless_checked", "photo"} and (self.profile != "preserve" or self.page_index):
+            raise ValueError("Checked WebP requires an unchanged single image.")
+        return self
+
 
 class Rotate(ImageOutput):
     """Apply EXIF orientation, then an optional clockwise quarter turn."""
@@ -218,7 +226,7 @@ class ColorProfile(ImageOutput):
 
 
 class Info(ImageInput):
-    """Inspect the selected image page without exporting an image."""
+    """Inspect one page without exporting. Page 0 reports the full GIF frame count even above 32."""
 
 
 class PreflightPublish(StrictModel):
