@@ -1,6 +1,6 @@
 ---
 id: 02-pixels
-status: pending
+status: done
 depends_on: [01-discovery]
 touches:
   - mcp_tools/contracts.py
@@ -14,9 +14,9 @@ lane: none
 gate: PYTHONPATH=tests python3 -m unittest -v test_webp_pixels test_suite_discovery test_tool_contract test_core_workflows.CoreWorkflowsTest.test_checked_webp test_core_workflows.CoreWorkflowsTest.test_long_gif_inspection test_decode.Integrity.test_checked_webp_requires_all_samples
 requirements: [R2, R3]
 test_level: full
-claimed_by: ""
-claimed_at: ""
-evidence: ""
+claimed_by: codex cli-default
+claimed_at: "2027-01-02T04:23:06Z"
+evidence: gate passed 2027-01-02 at tree db7941c8a8ad (driver-verified)
 ---
 
 # Verify the final WebP in a fresh worker
