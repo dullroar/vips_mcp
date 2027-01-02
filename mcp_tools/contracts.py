@@ -397,7 +397,21 @@ class ImageFormats(StrictModel):
 
 
 class Capabilities(StrictModel):
-    """Discover image readers, HEIC fallback and write extensions. Use review_images for mixed batches."""
+    """Probe image support with no arguments. Set contract_version to 1 to list tool contracts."""
+
+    contract_version: Literal[1] = Field(default=None)
+    tool: str = Field(default=None, pattern=r"^[a-z][a-z0-9_-]{0,63}$")
+    limit: int = Field(default=20, ge=1, le=100)
+    cursor: str = Field(default=None, min_length=1, max_length=4096)
+
+    @model_validator(mode="before")
+    @classmethod
+    def check_query(cls, value):
+        from .suite_advertise import valid_request
+
+        if value != {} and not valid_request(value):
+            raise ValueError("Invalid discovery request.")
+        return value
 
 
 class Recovery(ImageOutput):
