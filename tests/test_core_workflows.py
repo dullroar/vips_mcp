@@ -49,6 +49,49 @@ class CoreWorkflowsTest(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse((self.root / args["output_file"]).exists())
         return result.structured_content
 
+    async def test_checked_webp(self):
+        from PIL import Image
+        photo = Image.new("RGB", (31, 19), (7, 40, 127))
+        photo.putpixel((30, 18), (199, 31, 39))
+        photo.save(self.root / "photo.jpg", quality=96)
+        (self.root / "motion.jpg").write_bytes((self.root / "photo.jpg").read_bytes() + b"extra")
+        for suffix in ("png", "gif", "tiff"):
+            photo.save(self.root / f"in.{suffix}")
+            photo.save(self.root / f"pages.{suffix}", save_all=True,
+                       append_images=[Image.new("RGB", photo.size, "white")])
+
+        async def check(session):
+            for suffix in ("png", "gif", "tiff"):
+                output = f"{suffix}.webp"
+                options = dict(output_format="webp", webp_mode="lossless_checked")
+                result = await self.call(session, "convert_image", input_path=f"in.{suffix}",
+                                         output_file=output, **options)
+                self.assertTrue(result["pixels_verified"] and result["full_decode"])
+                self.assertEqual(result["metadata_policy"], "sidecar_required")
+                with Image.open(self.root / output) as decoded:
+                    self.assertNotIn("exif", decoded.info)
+                    self.assertEqual(decoded.convert("RGB").tobytes(), photo.tobytes())
+                await self.call(session, "convert_image", input_path=f"pages.{suffix}",
+                                output_file="bad.webp", error="unsupported_capability", **options)
+            await self.call(session, "convert_image", input_path="motion.jpg", output_file="motion.webp",
+                            error="unsupported_capability", **options)
+            for mode in ("lossless_checked", "photo"):
+                output = mode + ".webp"
+                result = await self.call(session, "convert_image", input_path="photo.jpg", output_file=output,
+                                         webp_mode=mode, output_format="webp")
+                self.assertEqual(result["lossy"], mode == "photo")
+                self.assertEqual(result["pixels_verified"], mode != "photo")
+                pair = dict(left=dict(source_id="jpeg", path="photo.jpg"),
+                            right=dict(source_id="webp", path=output))
+                report = await self.call(session, "compare_renderings", pairs=[pair])
+                row = report["results"][0]
+                self.assertFalse(row["removal_authorized"])
+                self.assertEqual(row["status"], "ok", row)
+                if mode == "lossless_checked":
+                    self.assertEqual(row["assessment"]["peak_error"], 0)
+
+        await asyncio.wait_for(with_server(str(self.root), check), timeout=90)
+
     async def test_headline_percentage_and_directory_recipe(self):
         (self.root / "photos").mkdir()
         self.photo("photos/z.png")
@@ -236,6 +279,41 @@ class CoreWorkflowsTest(unittest.IsolatedAsyncioTestCase):
             for tool in ("convert_color_profile", "strip_icc"):
                 await call(session, tool, error="unsupported_capability",
                            input_path="wide.png", output_file="bad.png")
+
+        await asyncio.wait_for(with_server(str(self.root), check), timeout=90)
+
+    async def test_long_gif_inspection(self):
+        from PIL import Image
+        frames = [Image.new("RGB", (8, 6), (i, 10, 20)) for i in range(164)]
+        for count in (32, 33, 164):
+            frames[0].save(self.root / f"{count}.gif", save_all=True, duration=30,
+                           append_images=frames[1:count], optimize=False)
+        frames[0].save(self.root / "pages.tif", save_all=True, append_images=frames[1:33])
+
+        async def check(session):
+            for count in (32, 33, 164):
+                info = await self.call(session, "get_info", input_path=f"{count}.gif")
+                self.assertEqual((info["page_index"], info["page_count"]), (0, count))
+                self.assertEqual((info["width"], info["height"]), (8, 6))
+                self.assertEqual(info["capability_notices"], ["gif_inspection_only"] if count > 32 else [])
+            await self.call(session, "extract_page", input_path="32.gif", page_index=31, output_file="last.png")
+            await self.call(session, "get_info", input_path="33.gif", page_index=1, error="invalid_input")
+            await self.call(session, "get_info", input_path="pages.tif", error="invalid_input")
+            await self.call(session, "verify_decode", input_path="33.gif", error="invalid_input")
+            await self.call(session, "extract_page", input_path="33.gif", page_index=0,
+                            output_file="blocked.png", error="invalid_input")
+            for dry in (True, False):
+                reply = await session.call_tool("review_images", dict(
+                    input_paths=["164.gif", "32.gif"], output_directory="review", width=48, dry_run=dry))
+                result = reply.structured_content
+                self.assertEqual(result["status"], "partial")
+                long, short = result["results"]
+                self.assertEqual(long["code"], "invalid_input")
+                self.assertEqual(long["source"]["page_count"], 164)
+                self.assertEqual(long["source"]["capability_notices"], ["gif_inspection_only"])
+                self.assertFalse((self.root / "review/review-0001.png").exists())
+                self.assertEqual(short["status"], "ok")
+                self.assertEqual((self.root / "review/review-0002.png").exists(), not dry)
 
         await asyncio.wait_for(with_server(str(self.root), check), timeout=90)
 

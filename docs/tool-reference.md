@@ -12,7 +12,7 @@ For setup and a batch recipe, see the [README](../README.md). Each example below
 - `include_hidden`, `allow_hydration` and `allow_appdata_write` default to `false`. See the [README](../README.md) for the local storage policy.
 - Supply `input_path` and, for image exports, `output_file`. The batch recipe, contact sheet, pyramid, and channel export have their own path fields. Each path can use up to 512 UTF-8 bytes. The server rejects parent traversal, URI schemes, native filename options, and links that escape a root.
 - Use `page_index` from 0 to 31, with default 0, for tools that take `input_path`. `extract_page` requires an explicit index. The server selects one page from TIFF, GIF, or WebP. The contact sheet and recipe use the first page. Geometry uses the displayed orientation.
-- General inputs include JPEG, PNG, WebP, classic TIFF, GIF, unprofiled BMP and binary PGM and PPM. Check `vips.capabilities` for decoder results. For HEIC, check [decoder support](#decoder-evidence) before using `get_info`, `verify_decode`, `thumbnail` or `review_images`. Transforms use 8-bit grayscale or RGB, with optional alpha. Inspection can report other layouts in supported formats. Each input is limited to 64 MiB, 16,384 pixels per axis, 40 million pixels per selected page, and 32 pages or frames.
+- General inputs include JPEG, PNG, WebP, classic TIFF, GIF, unprofiled BMP and binary PGM and PPM. Check `vips.capabilities` for decoder results. For HEIC, check [decoder support](#decoder-evidence) before using `get_info`, `verify_decode`, `thumbnail` or `review_images`. Transforms use 8-bit grayscale or RGB, with optional alpha. Inspection can report other layouts in supported formats. Each input is limited to 64 MiB, 16,384 pixels per axis and 40 million pixels per selected page. The 32-page source limit has one exception for [GIF inspection](#get_info).
 - Use integer pixel dimensions from 1 to 8192 for general size fields. Single-image outputs are limited to 8192 pixels per axis and 40 million pixels. Each job is limited to 512 MiB of scratch space and 256 MiB of published outputs, with at most 128 MiB per output image. The server allows two active jobs, with up to 30 seconds per file and 120 seconds per job.
 - A background is `"black"`, `"white"`, or an RGB array of three integers from 0 to 255. `pad_image` also accepts `"transparent"`. The server validates types and rejects unknown fields.
 - Transform outputs use `.png` unless the tool specifies another format. Output metadata can change. See the [backend notes](backend-notes.md#shared-adapter-contract) for codec settings, color behavior, and resource budgets.
@@ -65,6 +65,12 @@ A batch returns `results` with one entry per matched input, including its `input
 
 Use this when you need dimensions, orientation, or page count before editing. Returns `mime_type`, displayed `width` and `height`, `stored_width`, `stored_height`, `bands`, `has_alpha`, `icc_present`, `orientation` (1–8), `page_index`, `page_count`, `pixel_format`, `interpretation`, and `capability_notices`. An image may inspect successfully with an `unsupported_pixel_layout` notice and still fail a transform.
 
+For a GIF with more than 32 frames, leave `page_index` at zero. The result
+includes the frame count in `page_count` and the notice `gif_inspection_only`.
+The count comes from libvips with one frame selected. It does not establish that
+every frame decodes. Other page selections, verification and exports still
+reject these GIFs.
+
 ```json
 {"name":"get_info","arguments":{"input_path":"photos/z.png"}}
 ```
@@ -74,6 +80,11 @@ For both an exact path and a glob, each authorized result includes the native
 Use the same pair to match results from `review_images`.
 
 ### `review_images`
+
+When a GIF exceeds 32 frames and passes the other inspection checks, its
+row reports `invalid_input` and retains `source.page_count` and the
+`gif_inspection_only` notice in `source.capability_notices`. No thumbnail
+is written for that row. Review can continue with the other inputs.
 
 The first accepted HEIC file triggers one synthetic decoder check per call.
 Denied inputs never trigger a check. If the worker fails, each eligible HEIC
@@ -152,6 +163,33 @@ the affected profile. A codec that fails both profiles reports
 conversion choices. A synthetic check cannot validate each source file.
 
 ### `convert_image`
+
+Use `webp_mode="lossless_checked"` with `output_format="webp"` and
+`profile="preserve"` for upright, single-image, unprofiled 8-bit JPEG, PNG,
+GIF or simple strip TIFF input. This mode is specific to `convert_image`.
+The worker strips metadata, decodes the staged result and compares every
+RGB and alpha sample, including RGB at zero alpha. Gray expands to equal
+RGB channels. Missing alpha counts as opaque. A mismatch prevents publication.
+Success returns `pixels_verified=true`, `full_decode=true` and
+`metadata_policy="sidecar_required"`. The conversion does not write the sidecar.
+
+Keep the original and a verified source metadata record. Count both the
+WebP and the record when comparing sizes. `profile="preserve"` selects a
+color policy. It does not copy embedded tags. A pixel match, a verified
+record or a successful copy of selected XMP fields cannot establish that
+the WebP contains the source metadata. Treat it as a derivative. Before
+considering a replacement, a separate workflow must read the required
+embedded metadata back from the final WebP, compare it with the source
+and recheck the decoded pixels. Missing or unverifiable fields block replacement.
+
+For JPEG alone, `webp_mode="photo"` uses lossy WebP quality 92 at the
+original size. The same input restrictions apply. Both new modes send
+only decoded samples to the Pillow WebP encoder to avoid synthetic EXIF.
+Photo mode checks the decoded layout and returns `lossy=true` and
+`pixels_verified=false`. Use `compare_renderings` for sampled differences.
+Inspect fine detail and compare total bytes with the original JPEG.
+For JPEG input in either mode, first verify the separate JPEG marker record.
+Do not use motion photos, multi-picture files or JPEGs with extra data.
 
 Set `output_format` to `jpeg`, `png`, `webp`, `tiff` or `heic` and use the matching extension. TIFF produces a lossless tiled Deflate copy with a `.tif` or `.tiff` extension. Use `make_tiled_tiff` for pyramid settings. JPEG uses quality 85. PNG uses 8-bit lossless output. WebP defaults to lossy quality 82 and accepts `webp_mode: "lossless"` or `"lossy"`. `profile` defaults to `preserve` and also accepts `use_srgb`. Supply an opaque `background` when exporting an alpha image to JPEG or HEIC. The server rejects `background` with PNG, WebP or TIFF and `webp_mode` with other formats. WebP can change RGB values under fully transparent pixels.
 
@@ -386,12 +424,14 @@ in the selected order. Use `review_images` to keep positions on bad inputs.
 Use `output_format="tiff"` for a lossless tiled Deflate derivative from
 `convert_image` or `prepare_image_batch`. Use `make_tiled_tiff` for pyramid
 settings. Check dimensions with `get_info` and compare metadata with
-`metadata.read_metadata` on the result.
+`file_metadata.read_metadata` on the result.
 
 ## Compare photo renderings
 
 Call `compare_renderings` with the same ordered source IDs and local paths
-as `metadata.compare_photo_metadata`.
+as `file_metadata.compare_photo_metadata`. Check that both calls are
+available in the current client. A server upgrade can require a restart
+and a refresh of the client's tool list.
 
 ```json
 {"pairs":[{"left":{"source_id":"a","path":"a.heic"},"right":{"source_id":"b","path":"b.jpg"}}]}
@@ -403,7 +443,8 @@ all reasons. Join on `pair_id` and verify both SHA-256 values and sizes.
 The metadata call supplies capture time, fractions and tag differences.
 No output file is published. An assessment cannot authorize removal.
 
-- The worker reads JPEG, HEIC primary images and opaque PNG by signature.
+- The worker reads JPEG, HEIC primary images, opaque PNG and opaque
+  single-image WebP by signature.
   It reports extension conflicts. HEIC capability checks run once per
   page after snapshot authorization. Check the actual decoder, source
   depth, display dimensions, orientation and profile digest on each side.

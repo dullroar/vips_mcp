@@ -13,6 +13,7 @@ from .contracts import EXTENSIONS, MAX_PIXELS, MIME_TYPES, ToolError
 
 MAX_AXIS = 16_384
 MAX_OUTPUT_AXIS = 8192
+MAX_SOURCE_PAGES = 32
 LOADERS = {
     "heic": "heifload",
     "jpeg": "jpegload",
@@ -81,6 +82,9 @@ def source_info(image, codec, orientation, page, pages):
     width, height = info["width"], info["height"]
     if orientation in {5, 6, 7, 8}:
         info.update(width=height, height=width)
+    notices = [] if layout_supported(image) else ["unsupported_pixel_layout"]
+    if codec == "gif" and pages > MAX_SOURCE_PAGES:
+        notices.append("gif_inspection_only")
     return {
         **info,
         "stored_width": width,
@@ -90,7 +94,7 @@ def source_info(image, codec, orientation, page, pages):
         "page_count": pages,
         "pixel_format": image.format,
         "interpretation": image.interpretation,
-        "capability_notices": [] if layout_supported(image) else ["unsupported_pixel_layout"],
+        "capability_notices": notices,
     }
 
 
@@ -486,7 +490,72 @@ def save_heic(image, output, limit):
         raise ToolError("native_failure", "Cannot encode and verify this HEIC.") from exc
 
 
+def check_still(source, codec, image, orientation, pages):
+    """Do not silently turn the first frame or a color transform into a preservation claim."""
+    from PIL import Image
+    if (codec not in {"jpeg", "png", "gif", "tiff"} or pages != 1 or orientation != 1
+            or metadata(image, "n-subifds", 0) or image.get_typeof("icc-profile-data")):
+        raise ToolError("unsupported_capability", "Choose a single upright unprofiled JPEG, PNG, GIF or TIFF.")
+    # Some libvips builds report APNG and pyramids as a single page.
+    with Image.open(source, formats=(codec.upper(),)) as header:
+        if (getattr(header, "is_animated", False) or header.info.get("icc_profile")
+                or header.info.get("loop") is not None or "mp" in header.info
+                or (codec == "tiff" and (330 in header.tag_v2 or 322 in header.tag_v2))):
+            raise ToolError("unsupported_capability", "Keep animated, tiled, profiled or layered sources.")
+    if codec == "jpeg":
+        with source.open("rb") as stream:
+            stream.seek(-2, 2)
+            if stream.read() != b"\xff\xd9":
+                raise ToolError("unsupported_capability", "Keep JPEGs with appended data or missing end markers.")
+
+
+def rgba_samples(image):
+    if image.interpretation == "b-w":
+        gray = image[0]
+        rgb = gray.bandjoin([gray, gray])
+        return rgb.bandjoin(image[1] if image.bands == 2 else 255)
+    return image.bandjoin(255) if image.bands == 3 else image
+
+
+def verify_samples(image, encoded):
+    if (not layout_supported(encoded) or (image.width, image.height) != (encoded.width, encoded.height)
+            or (rgba_samples(image) != rgba_samples(encoded)).max() != 0):
+        raise ToolError("native_failure", "Decoded WebP pixels differ. Keep the original.")
+
+
+def save_still_webp(image, output, limit, mode):
+    """Give libwebp only decoded samples. Some libvips versions synthesize EXIF even with strip."""
+    from PIL import Image
+    lossless = mode == "lossless_checked"
+    samples = rgba_samples(image) if image.bands < 3 else image
+    layout = "RGBA" if samples.bands == 4 else "RGB"
+
+    class Target:
+        def write(self, data):
+            if stream.tell() + len(data) > limit:
+                raise ToolError("invalid_input", "The output exceeded its byte limit.")
+            return stream.write(data)
+
+    try:
+        with Image.frombytes(layout, (samples.width, samples.height), bytes(samples.write_to_memory())) as picture:
+            with output.open("xb") as stream:
+                picture.save(Target(), format="WEBP", lossless=lossless, exact=True, quality=92, method=5)
+        encoded = load(output, "webp")
+        if (image.width, image.height) != (encoded.width, encoded.height) or not layout_supported(encoded):
+            raise ToolError("native_failure", "The WebP layout differs.")
+        if lossless:
+            verify_samples(image, encoded)
+        else:
+            encoded.avg()  # Require a full decode even for the explicitly lossy photo mode.
+        return dict(image_info(encoded, "webp"), full_decode=True, pixels_verified=lossless,
+                    lossy=not lossless, metadata_policy="sidecar_required")
+    except (ValueError, OSError, KeyError, RuntimeError) as exc:
+        raise ToolError("native_failure", "Cannot encode and verify this WebP.") from exc
+
+
 def save(image, output, codec, request, limit):
+    if codec == "webp" and request.get("webp_mode") in {"lossless_checked", "photo"}:
+        return save_still_webp(image, output, limit, request["webp_mode"])
     if codec == "heic":
         encoded = save_heic(image, output, limit)
         return dict(image_info(encoded, codec), encoder="pillow-heif", compression="hevc",
@@ -550,6 +619,10 @@ def conversion_formats(scratch, caps):
                 profile["webp_modes"] = [mode for mode, valid in (
                     ("lossy", codec in profile["outputs"]),
                     ("lossless", probe_output(sample, path.with_suffix(".lossless"), codec, name, "lossless")),
+                    ("lossless_checked", name == "preserve" and probe_output(
+                        sample, path.with_suffix(".checked"), codec, name, "lossless_checked")),
+                    ("photo", name == "preserve" and probe_output(
+                        sample, path.with_suffix(".photo"), codec, name, "photo")),
                 ) if valid]
         item["available"] = any(codec in profile["outputs"] for profile in profiles.values())
         if not item["available"]:
@@ -649,10 +722,12 @@ def make_pyramid(image, scratch, request, byte_limit, file_byte_limit):
     }
 
 
-def select_page(source, codec, page, *, facts_only=False):
+def select_page(source, codec, page, *, facts_only=False, inspect_gif=False):
     first = load(source, codec)
     pages = metadata(first, "n-pages", 1)
-    if not 1 <= pages <= 32 or page >= pages:
+    # gifload exposes the full count on frame zero with n=1.
+    header_only = inspect_gif and codec == "gif" and page == 0
+    if pages < 1 or page >= pages or (pages > MAX_SOURCE_PAGES and not header_only):
         raise ToolError("invalid_input", "The source page count or selected page is out of range.")
     image = load(source, codec, page) if page else first
     if not facts_only:
@@ -745,7 +820,10 @@ def execute(scratch, payload):
             image, evidence = decode.heif_primary(source, payload["pixel_limit"], maximum)
             orientation, pages = 1, 1
         else:
-            image, orientation, pages = select_page(source, codec, page, facts_only=operation == "verify_decode")
+            image, orientation, pages = select_page(
+                source, codec, page, facts_only=operation == "verify_decode",
+                inspect_gif=operation == "get_info" or review,
+            )
             if operation == "verify_decode" and (
                 max(image.width, image.height) > MAX_AXIS or image.width * image.height > MAX_PIXELS
             ):
@@ -765,6 +843,8 @@ def execute(scratch, payload):
         pixels = selected_pixels
         if review:
             evidence["source"] = source_info(image, codec, orientation, page, pages)
+            if codec == "gif" and pages > MAX_SOURCE_PAGES:
+                raise ToolError("invalid_input", "The GIF exceeds the frame limit for thumbnails.")
         if operation == "recover_preview":
             check_layout(image)
             preview = image.autorot().thumbnail_image(request["width"], height=request["width"],
@@ -777,6 +857,10 @@ def execute(scratch, payload):
                 info = decode.verify(image, codec, source, info, check_profile, layout_supported)
         else:
             check_layout(image, preserve_invalid_profile=operation == "strip_icc")
+            if operation == "convert_image" and request.get("webp_mode") in {"lossless_checked", "photo"}:
+                if request["webp_mode"] == "photo" and codec != "jpeg":
+                    raise ToolError("unsupported_capability", "The photo WebP mode accepts JPEG only.")
+                check_still(source, codec, image, orientation, pages)
             image = image.autorot()
             if operation == "compose_overlay":
                 image = compose_overlay(image, overlay, request)
