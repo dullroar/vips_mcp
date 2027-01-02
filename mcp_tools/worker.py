@@ -1,8 +1,11 @@
 """Execute one fixed libvips operation on a private input snapshot."""
 
+import hashlib
 import json
+import re
 import sys
 import zipfile
+import zlib
 from fractions import Fraction
 from pathlib import Path
 
@@ -39,7 +42,7 @@ def layout_supported(image):
     )
 
 
-def load(source, codec, page=0):
+def load(source, codec, page=0, *, fail_on="truncated"):
     if codec == "bmp":
         # Some libvips builds route BMP to a general-purpose delegate.
         # Restrict Pillow to BMP and hand only bounded RGB pixels to libvips.
@@ -55,7 +58,7 @@ def load(source, codec, page=0):
                     interpretation="srgb")
         except (OSError, ValueError, Image.DecompressionBombError) as exc:
             raise ToolError("native_failure", "Cannot decode this BMP.") from exc
-    options = {"fail_on": "truncated"}
+    options = {"fail_on": fail_on}
     if codec in PAGE_CODECS:
         options.update(page=page, n=1)
     return pyvips.Operation.call(LOADERS[codec], str(source), **options)
@@ -722,20 +725,186 @@ def make_pyramid(image, scratch, request, byte_limit, file_byte_limit):
     }
 
 
-def select_page(source, codec, page, *, facts_only=False, inspect_gif=False):
-    first = load(source, codec)
+def select_page(source, codec, page, *, facts_only=False, inspect_gif=False, fail_on="truncated"):
+    first = load(source, codec, fail_on=fail_on)
     pages = metadata(first, "n-pages", 1)
     # gifload exposes the full count on frame zero with n=1.
     header_only = inspect_gif and codec == "gif" and page == 0
     if pages < 1 or page >= pages or (pages > MAX_SOURCE_PAGES and not header_only):
         raise ToolError("invalid_input", "The source page count or selected page is out of range.")
-    image = load(source, codec, page) if page else first
+    image = load(source, codec, page, fail_on=fail_on) if page else first
     if not facts_only:
         check_dimensions(image.width, image.height, MAX_AXIS)
     orientation = metadata(image, "orientation", 1)
     if orientation not in range(1, 9):
         raise ToolError("invalid_input", "The stored orientation is invalid.")
     return image, orientation, pages
+
+
+def check_exif(data):
+    # Some loaders ignore orientation or normalize an invalid value to one.
+    from PIL import Image
+
+    tags = Image.Exif()
+    tags.load(bytes(data))
+    if tags.get(274, 1) != 1 or tags.get_ifd(34665).get(40961, 1) != 1:
+        raise ValueError("Unsupported orientation or color space.")
+
+
+def check_jpeg_structure(data):
+    # Skip length-delimited segments, including any embedded EXIF thumbnail.
+    # In scan data, skip stuffed bytes and restart markers until the next marker.
+    pos = 2
+    while pos < len(data):
+        if data[pos] != 0xff:
+            break
+        while pos < len(data) and data[pos] == 0xff:
+            pos += 1
+        if pos == len(data):
+            break
+        marker = data[pos]
+        pos += 1
+        if marker == 0xd9 and pos == len(data):
+            return
+        if marker in (0, 0xd8, 0xd9):
+            break
+        size = int.from_bytes(data[pos:pos + 2], "big")
+        if size < 2 or pos + size > len(data):
+            break
+        if marker == 0xe2 and data.startswith((b"ICC_PROFILE", b"MPF\0"), pos + 2):
+            break
+        if marker == 0xe1 and data.startswith(b"Exif\0\0", pos + 2):
+            check_exif(data[pos + 2:pos + size])
+        pos += size
+        if marker == 0xda:
+            match = re.compile(rb"\xff[^\x00\xd0-\xd7]").search(data, pos)
+            if not match:
+                break
+            pos = match.start()
+    raise ValueError("Invalid or unsupported JPEG structure.")
+
+
+def check_png_structure(data, image):
+    # libpng can deliver all rows even when the zlib trailer is missing.
+    # Allow at most four bytes per pixel and a filter byte per row in each pass.
+    remaining = (4 * image.width + 7) * image.height
+    stream = zlib.decompressobj()
+    pos = 8
+    while pos + 12 <= len(data):
+        size = int.from_bytes(data[pos:pos + 4], "big")
+        tag = data[pos + 4:pos + 8]
+        end = pos + 8 + size
+        if end + 4 > len(data) or tag in (b"acTL", b"fcTL", b"fdAT", b"iCCP", b"cICP"):
+            break
+        if zlib.crc32(memoryview(data)[pos + 4:end]) != int.from_bytes(data[end:end + 4], "big"):
+            break
+        if tag == b"eXIf":
+            check_exif(data[pos + 8:end])
+        if tag == b"gAMA" and data[pos + 8:end] != (45455).to_bytes(4, "big"):
+            break
+        if tag == b"IDAT":
+            for start in range(pos + 8, end, 65536):
+                block = data[start:min(start + 65536, end)]
+                while block:
+                    remaining -= len(stream.decompress(block, 65536))
+                    if remaining < 0 or stream.unused_data:
+                        raise ValueError("Excess PNG data.")
+                    block = stream.unconsumed_tail
+        pos = end + 4
+        if tag == b"IEND":
+            if size == 0 and pos == len(data) and stream.eof:
+                return
+            break
+    raise ValueError("Invalid or unsupported PNG structure.")
+
+
+def check_lossless_webp(data, image, staged):
+    # A successful decode alone does not prove lossless coding or a complete RIFF.
+    if int.from_bytes(data[4:8], "little") != len(data) - 8:
+        raise ValueError("Incorrect RIFF size.")
+    pos = 12
+    chunks = {}
+    while pos < len(data):
+        tag = data[pos:pos + 4]
+        size = int.from_bytes(data[pos + 4:pos + 8], "little")
+        end = pos + 8 + size
+        if (tag not in (b"VP8X", b"VP8L", b"EXIF", b"XMP ") or tag in chunks
+                or not size or end > len(data) or (size % 2 and data[end:end + 1] != b"\0")):
+            raise ValueError("Invalid or unsupported WebP chunk.")
+        chunks[tag] = memoryview(data)[pos + 8:end]
+        pos = end + size % 2
+    if b"VP8X" in chunks:
+        header = chunks[b"VP8X"]
+        if (len(header) != 10 or header[0] & ~0x1c or any(header[1:4])
+                or int.from_bytes(header[4:7], "little") + 1 != image.width
+                or int.from_bytes(header[7:10], "little") + 1 != image.height
+                or bool(header[0] & 8) != (b"EXIF" in chunks)
+                or bool(header[0] & 4) != (b"XMP " in chunks)
+                or list(chunks)[:2] != [b"VP8X", b"VP8L"]):
+            raise ValueError("Invalid WebP extended header.")
+    elif list(chunks) != [b"VP8L"]:
+        raise ValueError("Expected one lossless WebP frame.")
+    if staged and (b"EXIF" in chunks or b"XMP " in chunks):
+        raise ValueError("Staged WebP contains metadata.")
+    if b"EXIF" in chunks:
+        check_exif(chunks[b"EXIF"])
+    frame = chunks[b"VP8L"]
+    bits = int.from_bytes(frame[1:5], "little")
+    if (len(frame) < 5 or frame[0] != 0x2f or bits >> 29
+            or (bits & 0x3fff) + 1 != image.width or ((bits >> 14) & 0x3fff) + 1 != image.height):
+        raise ValueError("Invalid lossless WebP frame.")
+
+
+def pixel_image(path, codec, staged):
+    image, orientation, pages = select_page(path, codec, 0, fail_on="warning")
+    if (orientation != 1 or pages != 1 or not layout_supported(image)
+            or image.get_typeof("icc-profile-data")):
+        raise ToolError("unsupported_capability", "Use upright, unprofiled 8-bit still images.")
+    data = path.read_bytes()
+    if re.search(rb"(?:MotionPhoto|MicroVideo)", metadata(image, "xmp-data", b""), re.I):
+        raise ValueError("Motion image.")
+    if codec == "webp":
+        check_lossless_webp(data, image, staged)
+    else:
+        check_still(path, codec, image, orientation, pages)
+        if codec == "jpeg":
+            check_jpeg_structure(data)
+        else:
+            check_png_structure(data, image)
+    return image
+
+
+def decode_record(image, codec):
+    raw = rgba_samples(image).write_to_memory()
+    if len(raw) != image.width * image.height * 4:
+        raise ValueError("Incomplete RGBA read.")
+    return dict(layout=codec, structure_valid=True, width=image.width, height=image.height,
+                frames=1, orientation=1, color="unprofiled_srgb", samples=len(raw),
+                rgba_sha256=hashlib.sha256(raw).hexdigest())
+
+
+def verify_webp_pixels(scratch, payload):
+    import PIL
+    from PIL import features
+
+    codec = payload["assets"]["source"]
+    source = pixel_image(scratch / f"source.{codec}", codec, False)
+    final = pixel_image(scratch / "final.webp", "webp", payload["staged"])
+    limit = payload["pixel_limit"]
+    decode.check_pixel_budget(source.width * source.height + final.width * final.height, limit, limit)
+    verify_samples(source, final)
+    original = decode_record(source, codec)
+    encoded = decode_record(final, "webp")
+    if original["rgba_sha256"] != encoded["rgba_sha256"]:
+        raise ValueError("The decoded samples changed.")
+    reader = dict(id="libvips", version=".".join(str(pyvips.version(i)) for i in range(3)))
+    if payload["staged"]:
+        if not features.check("webp"):
+            raise ToolError("unsupported_capability", "The WebP encoder is unavailable.")
+        return dict(status="ok", reader=reader, encoder=dict(id="pillow", version=PIL.__version__))
+    return dict(status="ok", reader=reader, pixels=dict(
+        source=original, final=encoded, lossless=True, coverage="full_rgba8_including_transparent_rgb",
+    ))
 
 
 def export(operation, image, source, codec, scratch, payload, pages):
@@ -777,6 +946,13 @@ def heic_problem(exc):
 
 def execute(scratch, payload):
     operation = payload["operation"]
+    if operation == "verify_webp_pixels":
+        try:
+            return verify_webp_pixels(scratch, payload)
+        except ToolError as exc:
+            return exc.response()
+        except (OSError, ValueError, SyntaxError, ImportError, zlib.error, pyvips.Error):
+            return ToolError("native_failure", "Cannot verify the WebP pair.").response()
     if operation == "capabilities":
         caps = decode.probe(scratch, payload["heif_fallback"])
         if payload.get("conversions"):

@@ -9,6 +9,7 @@ MAX_BATCH_PIXELS = 160_000_000
 MAX_BATCH_FILES = 32
 MAX_REVIEW_BYTES = 256 * 1024**2
 PathValue = Annotated[str, Field(min_length=1, max_length=512)]
+Sha256 = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$", max_length=64)]
 Axis = Annotated[int, Field(ge=1, le=8192)]
 PageIndex = Annotated[int, Field(ge=0, le=31)]
 Channel = Annotated[int, Field(ge=0, le=255)]
@@ -425,6 +426,16 @@ class Verify(ImageInput):
     """Force full decode of the selected page. Treat warnings as preservation failures."""
 
 
+class VerifyWebpPixels(StrictModel):
+    """Compare a JPEG or PNG with a lossless WebP. Omit preview_sha256 for a staged check only."""
+
+    source: PathValue
+    final: PathValue
+    source_sha256: Sha256
+    final_sha256: Sha256
+    preview_sha256: Sha256 = Field(default=None)
+
+
 TOOLS = {
     "recover_preview": Recovery,
     "capabilities": Capabilities,
@@ -432,6 +443,7 @@ TOOLS = {
     "list_roots": ListRoots,
     "preflight_publish": PreflightPublish,
     "verify_decode": Verify,
+    "verify_webp_pixels": VerifyWebpPixels,
     "get_info": Info,
     "review_images": ReviewImages,
     "compare_renderings": CompareRenderings,
